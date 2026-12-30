@@ -54,6 +54,7 @@ const SettingsView = lazy(() => import('./views/SettingsView').then(m => ({ defa
 const SuperAdminView = lazy(() => import('./views/SuperAdminView').then(m => ({ default: m.SuperAdminView })));
 const PurchasesView = lazy(() => import('./views/PurchasesView').then(m => ({ default: m.PurchasesView })));
 const TransactionsView = lazy(() => import('./views/TransactionsView').then(m => ({ default: m.TransactionsView })));
+const PharmacyCareView = lazy(() => import('./views/PharmacyCareView').then(m => ({ default: m.PharmacyCareView })));
 
 export default function App() {
   // Toast notification state
@@ -1137,6 +1138,15 @@ export default function App() {
               settings={settings}
               currentRole={currentRole}
               onAddPurchase={handleAddPurchase}
+            />
+          )}
+
+          {currentTab === 'pharmacy_care' && (
+            <PharmacyCareView
+              medicines={medicines}
+              entities={entities}
+              settings={settings}
+              currentRole={currentRole}
             />
           )}
 

@@ -1,4 +1,10 @@
 import {
+  clearCareData,
+  loadCareDataResult,
+  saveCareData,
+  validateCareData,
+} from './pharmacyCareService';
+import {
   Entity,
   Medicine,
   SaleInvoice,
@@ -617,6 +623,11 @@ export class AppStorage {
       transactions: this.getTransactions(active),
       expenses: this.getExpenses(active),
       purchases: this.getPurchases(active),
+      // بيانات خدمات الصيدلية/المرضى تدخل النسخة (المشفّرة) العامة.
+      // إن كانت تالفة محلياً يُضمَّن أصلها الخام للاسترداد بدل بيانات فارغة تمسحها عند الاستعادة.
+      ...(loadCareDataResult(active).status === 'corrupt'
+        ? { pharmacyCareRawCorrupt: (() => { try { return window.localStorage.getItem(active === 'default' ? 'pharma_care_v1' : `pharma_care_v1_inst_${active}`); } catch { return null; } })() }
+        : { pharmacyCare: loadCareDataResult(active).data }),
       movements: this.getMovements(active),
       shifts: this.getShifts(active),
       audit: this.getAudit(active),

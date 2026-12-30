@@ -1,3 +1,4 @@
+import { runPharmacyCareTests } from './pharmacyCareTests';
 /**
  * ========================================================
  * FarmPro Security & Core Services Unit Tests
@@ -84,6 +85,9 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   }
 
   results.push('--- بدء اختبارات وحدة الأمان لنظام FarmPro ---');
+  results.push('\n[C1] خدمات الصيدلية (مرضى/ولاء/تأمين/توصيل/قياسات/مستندات):');
+  runPharmacyCareTests(assert);
+
 
   // 1. Storage & No Default Passwords Test
   results.push('\n[1] فحص إعدادات الأمان والتخزين (Storage & Defaults):');

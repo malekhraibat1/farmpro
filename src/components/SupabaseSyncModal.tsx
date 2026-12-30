@@ -28,7 +28,7 @@ import {
   cleanAndValidateSupabaseUrl,
 } from '../services/supabaseService';
 import { InstanceService } from '../services/instanceService';
-import { Entity, Medicine, SaleInvoice, FinancialTransaction, Expense, AppSettings } from '../types';
+import { Entity, Medicine, SaleInvoice, FinancialTransaction, Expense, AppSettings, PurchaseInvoice, StockMovement, Shift } from '../types';
 
 interface SupabaseSyncModalProps {
   isOpen: boolean;
@@ -45,6 +45,10 @@ interface SupabaseSyncModalProps {
     sales: SaleInvoice[];
     transactions: FinancialTransaction[];
     expenses: Expense[];
+    purchases?: PurchaseInvoice[];
+    movements?: StockMovement[];
+    shifts?: Shift[];
+    settings?: AppSettings;
   }) => void;
 }
 
@@ -205,40 +209,36 @@ export const SupabaseSyncModal: React.FC<SupabaseSyncModalProps> = ({
     setAuthMsg('تم تسجيل الخروج.');
   };
 
-  const handlePushData = async () => {
+  // الرفع والسحب صارا مزامنة دمج واحدة: الأحدث يفوز لكل سجل،
+  // ولا تُستبدل بيانات هذا الجهاز ولا بيانات الأجهزة الأخرى بالكامل.
+  const runFullSync = async () => {
     setIsSyncing(true);
     setIsRlsError(false);
-    setSyncStatus('جاري رفع وتحديث البيانات في Supabase...');
-    const res = await SupabaseService.pushAllDataToSupabase(
+    setSyncStatus('جاري المزامنة الكاملة والدمج مع Supabase...');
+    const res = await SupabaseService.syncNow({
       entities,
       medicines,
       sales,
       transactions,
       expenses,
-      settings
-    );
+      settings,
+    });
     setIsSyncing(false);
     setSyncStatus(res.message);
-    if (res.isRlsError) {
-      setIsRlsError(true);
-    } else if (res.success) {
+    if (res.isRlsError) setIsRlsError(true);
+    if (res.data) {
+      onApplyImportedData(res.data);
       setConfig(SupabaseService.getConfig());
     }
+    return res;
   };
 
-  const handlePullData = async () => {
-    if (!confirm('هل أنت متأكد من استيراد البيانات من Supabase واستبدال البيانات المحلية الحالية؟')) {
-      return;
-    }
-    setIsSyncing(true);
-    setSyncStatus('جاري جلب البيانات من Supabase...');
-    const res = await SupabaseService.pullAllDataFromSupabase();
-    setIsSyncing(false);
-    setSyncStatus(res.message);
+  const handlePushData = runFullSync;
 
+  const handlePullData = async () => {
+    const res = await runFullSync();
     if (res.success && res.data) {
-      onApplyImportedData(res.data);
-      alert('تم استيراد البيانات بنجاح من سيرفر Supabase!');
+      alert('اكتملت المزامنة والدمج مع سيرفر Supabase بنجاح!');
       onClose();
     }
   };
@@ -592,10 +592,10 @@ export const SupabaseSyncModal: React.FC<SupabaseSyncModalProps> = ({
                   <div>
                     <h5 className="font-black text-slate-900 flex items-center gap-1.5">
                       <UploadCloud className="w-4 h-4 text-emerald-600" />
-                      <span>رفع ومزامنة البيانات الحالية (Push)</span>
+                      <span>مزامنة كاملة ودمج (رفع + سحب)</span>
                     </h5>
                     <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                      يرفع جميع الأدوية، الفواتير، الحسابات، والمصاريف المسجلة حالياً على هذا الجهاز إلى سيرفر Supabase السحابي.
+                      يدمج كل البيانات بين هذا الجهاز والسحابة: الأدوية، الفواتير، الحسابات، المصاريف، المشتريات، حركات المخزون، الورديات وسجل التدقيق. الأحدث يفوز لكل سجل، فلا يضيع عمل أي جهاز.
                     </p>
                   </div>
 
@@ -610,7 +610,7 @@ export const SupabaseSyncModal: React.FC<SupabaseSyncModalProps> = ({
                     }`}
                   >
                     <UploadCloud className="w-4 h-4" />
-                    <span>رفع البيانات إلى Supabase الآن</span>
+                    <span>مزامنة ودمج الآن</span>
                   </button>
                 </div>
 
@@ -619,10 +619,10 @@ export const SupabaseSyncModal: React.FC<SupabaseSyncModalProps> = ({
                   <div>
                     <h5 className="font-black text-slate-900 flex items-center gap-1.5">
                       <DownloadCloud className="w-4 h-4 text-indigo-600" />
-                      <span>استيراد البيانات من السحابة (Pull)</span>
+                      <span>مزامنة من السحابة (دمج لا استبدال)</span>
                     </h5>
                     <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                      يجلب أحدث بيانات الصيدلية المخزنة على Supabase إلى جهازك (مثالي لمزامنة الآيفون مع الكمبيوتر).
+                      يجلب بيانات الأجهزة الأخرى ويدمجها مع بيانات جهازك سجلاً سجلاً دون حذف عملك المحلي (مثالي لمزامنة الآيفون مع الكمبيوتر).
                     </p>
                   </div>
 
@@ -637,7 +637,7 @@ export const SupabaseSyncModal: React.FC<SupabaseSyncModalProps> = ({
                     }`}
                   >
                     <DownloadCloud className="w-4 h-4" />
-                    <span>سحب وتحديث البيانات من Supabase</span>
+                    <span>سحب ودمج من Supabase</span>
                   </button>
                 </div>
               </div>

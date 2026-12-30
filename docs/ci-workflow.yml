@@ -1,0 +1,61 @@
+# TEMPLATE — not active yet.
+# The Muse GitHub App integration lacks the "Workflows" permission, so it
+# could not write .github/workflows/ci.yml directly (403 from the API).
+# To activate CI: move this file to .github/workflows/ci.yml
+# (GitHub UI: Add file -> Create new file -> .github/workflows/ci.yml,
+# paste the content below; or locally: mkdir -p .github/workflows &&
+# git mv docs/ci-workflow.yml .github/workflows/ci.yml), then delete
+# this template. Alternatively grant the app Workflows permission and
+# ask Muse to push it.
+#
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          # No npm cache: the repo has bun.lock but no package-lock.json,
+          # and setup-node's npm cache requires a package-lock.json.
+
+      # npm ci is intentionally NOT used: there is no package-lock.json in
+      # the repo (only bun.lock, which npm ignores), so `npm ci` would fail.
+      # `npm install` resolves from package.json. Once a package-lock.json
+      # is committed (and bun.lock removed or kept in sync), switch this
+      # step to `npm ci` for reproducible installs.
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Lint (TypeScript)
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      # Non-blocking: report high/critical vulnerabilities without
+      # failing CI until the dependency set is fully locked down.
+      - name: Audit (non-blocking)
+        continue-on-error: true
+        run: npm audit --audit-level=high

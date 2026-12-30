@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+/* وضوح النصوص: حد أدنى موحّد للأحجام (الأساسي 14px عبر text-sm، والثانوي 13px عبر text-xs) */
+@theme {
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.45;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.5;
+}
+
 /* أنماط dark: تتبع صنف .dark الذي يضبطه نظام الثيمات (وليس إعداد الجهاز) */
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -7,6 +15,10 @@
   font-family: 'Cairo', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   color-scheme: light;
   --theme-primary: #0d9488;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --focus-ring: #0f766e;
   --theme-secondary: #06b6d4;
 }
 
@@ -158,8 +170,8 @@ button.text-white:active svg {
 :where(.contrast-boost, [data-theme="hyper_clarity"], [data-theme="pure_clarity"], [data-theme="ultra_contrast"], [data-theme="crisp_classic"])
   :where(h1, h2, h3, h4, h5, h6) {
   /* لا نحدد اللون هنا: يرثه العنوان من حاويته (أبيض داخل الترويسات الداكنة، وداكن في البطاقات الفاتحة) */
-  font-weight: 850;
-  letter-spacing: -0.01em;
+  font-weight: 800;
+  letter-spacing: 0;
 }
 
 /* ========================================================
@@ -170,7 +182,7 @@ button.text-white:active svg {
 [data-theme="hyper_clarity"] button,
 .contrast-boost button {
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
 }
 
 /* 2. Light, secondary, or bordered buttons: deep dark text and solid visible borders */
@@ -183,7 +195,7 @@ button.text-white:active svg {
   color: #020617 !important;
   border-color: #64748b;
   border-width: 1.5px;
-  font-weight: 750 !important;
+  font-weight: 700 !important;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
@@ -211,7 +223,7 @@ button.text-white:active svg {
   border: 1.5px solid #94a3b8;
   border-radius: 0.65rem;
   padding: 0.35rem 0.6rem;
-  font-weight: 750;
+  font-weight: 700;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
@@ -248,7 +260,7 @@ button.text-white:active svg {
   background-color: #ecfdf5 !important;
   border-color: #10b981 !important;
   color: #064e3b !important;
-  font-weight: 750 !important;
+  font-weight: 700 !important;
 }
 
 [data-theme="hyper_clarity"] .bg-rose-50,
@@ -257,7 +269,7 @@ button.text-white:active svg {
   background-color: #fff1f2 !important;
   border-color: #f43f5e !important;
   color: #881337 !important;
-  font-weight: 750 !important;
+  font-weight: 700 !important;
 }
 
 [data-theme="hyper_clarity"] .bg-amber-50,
@@ -266,7 +278,7 @@ button.text-white:active svg {
   background-color: #fffbeb !important;
   border-color: #f59e0b !important;
   color: #78350f !important;
-  font-weight: 750 !important;
+  font-weight: 700 !important;
 }
 
 [data-theme="hyper_clarity"] .bg-blue-50,
@@ -274,7 +286,7 @@ button.text-white:active svg {
   background-color: #eff6ff !important;
   border-color: #3b82f6 !important;
   color: #1e3a8a !important;
-  font-weight: 750 !important;
+  font-weight: 700 !important;
 }
 
 /* Safely enhance light gray text on light backgrounds WITHOUT affecting buttons */
@@ -676,3 +688,106 @@ button.text-white:active svg {
 .dark button.bg-white > span.text-lime-700, .dark button.bg-slate-50 > span.text-lime-700, .dark button.bg-slate-100 > span.text-lime-700 { color: color-mix(in srgb, #84cc16 38%, #ffffff) !important; }
 .dark button.bg-white > span.text-lime-800, .dark button.bg-slate-50 > span.text-lime-800, .dark button.bg-slate-100 > span.text-lime-800 { color: color-mix(in srgb, #84cc16 38%, #ffffff) !important; }
 .dark button.bg-white > span.text-lime-900, .dark button.bg-slate-50 > span.text-lime-900, .dark button.bg-slate-100 > span.text-lime-900 { color: color-mix(in srgb, #84cc16 38%, #ffffff) !important; }
+
+/* ========================================================
+   وضوح النصوص (إصلاح مركزي — يطبق على كل الثيمات الفاتحة،
+   ويشمل td/label/a/small/li/button لأن الاختيار بالصنف لا بالعنصر)
+   بدون أولوية قصوى جديدة: هذه القواعد غير المُطبَّقة (unlayered)
+   تتغلب على أدوات Tailwind المُطبَّقة، ومتغيرات الثيم أعلاه هي المرجع.
+   ======================================================== */
+@media screen {
+  /* 1) حد أدنى للأحجام: إلغاء 10-11px (الشارات الصغيرة جداً تبقى 12px كحد أدنى) */
+  [class*="text-[9px]"], [class*="text-[10px]"] { font-size: 12px; line-height: 1.4; }
+  [class*="text-[11px]"], [class*="text-[12px]"] { font-size: 13px; line-height: 1.45; }
+
+  /* 5) تهدئة الأوزان وإلغاء تباعد الحروف عن العربية */
+  .font-black { font-weight: 800; }
+  .font-extrabold { font-weight: 750; }
+  .tracking-wide, .tracking-wider, .tracking-widest { letter-spacing: 0; }
+
+  /* 2+3) ألوان موحدة على الفاتح: حظر slate-300/400 كنص باهت */
+  html:not(.dark) .text-slate-300, html:not(.dark) .text-gray-300 { color: var(--text-muted); }
+  html:not(.dark) .text-slate-400, html:not(.dark) .text-gray-400,
+  html:not(.dark) .text-slate-500, html:not(.dark) .text-gray-500 { color: var(--text-secondary); }
+
+  /* 4) درجات ملونة أغمق للنص الصغير على الفاتح */
+  html:not(.dark) .text-emerald-500, html:not(.dark) .text-emerald-600 { color: #047857; }
+  html:not(.dark) .text-teal-500, html:not(.dark) .text-teal-600 { color: #0f766e; }
+  html:not(.dark) .text-cyan-500, html:not(.dark) .text-cyan-600 { color: #0e7490; }
+  html:not(.dark) .text-amber-500, html:not(.dark) .text-amber-600 { color: #b45309; }
+  html:not(.dark) .text-sky-500, html:not(.dark) .text-sky-600 { color: #0369a1; }
+
+  /* ثيمات الوضوح العالي: أغمق بعد، ولكل العناصر لا p/span/div فقط */
+  html.contrast-boost :is(.text-slate-300,.text-slate-400,.text-slate-500,.text-gray-300,.text-gray-400,.text-gray-500),
+  html[data-theme="pure_clarity"] :is(.text-slate-300,.text-slate-400,.text-slate-500,.text-gray-300,.text-gray-400,.text-gray-500),
+  html[data-theme="ultra_contrast"] :is(.text-slate-300,.text-slate-400,.text-slate-500,.text-gray-300,.text-gray-400,.text-gray-500),
+  html[data-theme="hyper_clarity"] :is(.text-slate-300,.text-slate-400,.text-slate-500,.text-gray-300,.text-gray-400,.text-gray-500) { color: #1e293b; }
+
+  /* استثناء: النص الفاتح مقصود داخل الترويسات/الأزرار الداكنة في الثيم الفاتح */
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-slate-300,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-slate-300 { color: #cbd5e1; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-gray-300,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-gray-300 { color: #cbd5e1; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-slate-400,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-slate-400 { color: #94a3b8; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-gray-400,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-gray-400 { color: #94a3b8; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-slate-500,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-slate-500 { color: #a3b2c8; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-gray-500,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-gray-500 { color: #a3b2c8; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-emerald-500,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-emerald-500 { color: #34d399; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-emerald-600,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-emerald-600 { color: #34d399; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-teal-500,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-teal-500 { color: #2dd4bf; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-teal-600,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-teal-600 { color: #2dd4bf; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-cyan-500,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-cyan-500 { color: #22d3ee; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-cyan-600,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-cyan-600 { color: #22d3ee; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-amber-500,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-amber-500 { color: #fbbf24; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-amber-600,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-amber-600 { color: #fbbf24; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-sky-500,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-sky-500 { color: #38bdf8; }
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) .text-sky-600,
+html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-950"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="to-slate-900"],[class~="to-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]).text-sky-600 { color: #38bdf8; }
+}
+
+/* حقول وتسميات وجداول بدون حجم صريح: أساسي 14px / ثانوي 13px
+   (في طبقة utilities بأولوية عنصر، فتتغلب عليها أصناف text-* الصريحة) */
+@layer utilities {
+  input, select, textarea { font-size: 0.875rem; line-height: 1.5; }
+}
+@layer base {
+  label { font-size: 0.8125rem; line-height: 1.45; }
+  table td, table th, small { font-size: 0.8125rem; line-height: 1.45; }
+}
+
+/* 6) placeholder واضح بكل الثيمات */
+input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1; font-weight: 500; }
+.dark input::placeholder, .dark textarea::placeholder { color: #94a3b8; opacity: 1; }
+.dark .text-slate-300, .dark .text-gray-300 { color: #cbd5e1; }
+
+/* 7) زر/حقل معطل واضح بدل الشفافية (سطر السبب يضاف في المكونات) */
+button:disabled {
+  opacity: 1; background-image: none; background-color: #e2e8f0;
+  color: var(--text-secondary); box-shadow: none; cursor: not-allowed;
+}
+button:disabled * { color: var(--text-secondary); }
+input:disabled, select:disabled, textarea:disabled {
+  opacity: 1; background-color: #f1f5f9; color: var(--text-secondary); cursor: not-allowed;
+}
+.dark button:disabled { background-color: #1e293b; color: #cbd5e1; }
+.dark button:disabled * { color: #cbd5e1; }
+.dark input:disabled, .dark select:disabled, .dark textarea:disabled {
+  background-color: #172036; color: #cbd5e1;
+}
+
+/* 8) حلقة تركيز موحدة وواضحة عند التنقل بلوحة المفاتيح */
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.dark :focus-visible { outline-color: #2dd4bf; }

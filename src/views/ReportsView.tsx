@@ -1,7 +1,7 @@
-import { lineCostOf } from '../services/inventoryService';
-import { round2 } from '../services/saleService';
+import { profitReport } from '../services/coreService';
+import { localDateString, round2 } from '../services/saleService';
 import { ComplianceReports } from '../components/ComplianceReports';
-import React from 'react';
+import React, { useState } from 'react';
 import {
   BarChart3,
   TrendingUp,
@@ -21,6 +21,7 @@ import {
   AppSettings,
   UserRole,
   Shift,
+  StockMovement,
 } from '../types';
 
 interface ReportsViewProps {
@@ -31,6 +32,7 @@ interface ReportsViewProps {
   settings: AppSettings;
   currentRole: UserRole;
   shifts?: Shift[];
+  movements?: StockMovement[];
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
@@ -41,23 +43,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   settings,
   currentRole,
   shifts = [],
+  movements = [],
 }) => {
-  // Calculations
-  // الإيراد = صافي المبيعات بعد الخصم وقبل الضريبة (الضريبة ليست إيراداً للصيدلية)
-  const totalSalesRevenue = round2(sales.reduce((sum, s) => sum + s.finalAmount - (s.tax || 0), 0));
-
-  // تكلفة البضاعة المباعة: من لقطة التكلفة المسجّلة وقت البيع (وللفواتير القديمة من سعر الشراء الحالي)
-  let totalCOGS = 0;
-  sales.forEach(s => {
-    s.items.forEach(item => {
-      totalCOGS += lineCostOf(item, medicines.find(m => m.id === item.medicineId));
-    });
-  });
-  totalCOGS = round2(totalCOGS);
-
-  const grossProfit = totalSalesRevenue - totalCOGS;
-  const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
-  const netProfit = grossProfit - totalExpenses;
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  // ربح صافٍ: إيراد بعد المرتجعات والضريبة − تكلفة − مصاريف − إتلاف − نقص جرد، بفترة اختيارية
+  const report = profitReport(
+    { sales, expenses, medicines, movements },
+    { from: fromDate || undefined, to: toDate || undefined }
+  );
+  const totalSalesRevenue = report.revenue;
+  const totalCOGS = report.cogs;
+  const grossProfit = report.grossProfit;
+  const totalExpenses = report.expenses;
+  const netProfit = report.netProfit;
   const profitMargin = totalSalesRevenue > 0 ? ((netProfit / totalSalesRevenue) * 100).toFixed(1) : '0';
 
   // Receivables breakdown
@@ -111,8 +110,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               قائمة الدخل والأرباح الصافية (Income Statement)
             </h3>
           </div>
-          <div className="text-xs text-slate-500 font-mono">
-            الفترة: حتى تاريخ {new Date().toLocaleDateString('ar-EG')}
+          <div className="flex flex-wrap items-end gap-2 text-xs font-bold">
+            <label>من <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} className="p-1.5 rounded-lg border border-slate-300 font-mono" /></label>
+            <label>إلى <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} className="p-1.5 rounded-lg border border-slate-300 font-mono" /></label>
+            {(fromDate || toDate) && <button onClick={() => { setFromDate(''); setToDate(''); }} className="px-2 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100">كل الفترة</button>}
+            <span className="text-slate-500 font-mono">{fromDate || toDate ? `${fromDate || 'البداية'} ← ${toDate || localDateString()}` : `حتى ${localDateString()}`}</span>
           </div>
         </div>
 
@@ -178,7 +180,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </span>
           </div>
 
-          {/* 5. Net Profit Result */}
+          {/* خسائر المخزون */}
+          <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-100 flex items-center justify-between font-sans">
+            <div>
+              <span className="font-bold text-slate-800 block text-sm">5. إتلاف ونقص جرد (بالتكلفة)</span>
+              <span className="text-[11px] text-slate-500">إتلاف {report.writeOffLoss.toLocaleString()} · نقص جرد صافٍ {report.stocktakeLoss.toLocaleString()} · مرتجعات زبائن {report.returnsAmount.toLocaleString()} (مخصومة من الإيراد والتكلفة)</span>
+            </div>
+            <span className="text-base font-black font-mono text-rose-700">
+              -{round2(report.writeOffLoss + report.stocktakeLoss).toLocaleString()} {settings.currency}
+            </span>
+          </div>
+
+          {/* 6. Net Profit Result */}
           <div className="p-5 rounded-3xl bg-gradient-to-l from-slate-900 via-indigo-950 to-cyan-950 text-white flex items-center justify-between font-sans shadow-lg">
             <div>
               <span className="text-xs text-cyan-300 font-bold block">

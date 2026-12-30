@@ -58,6 +58,16 @@ export interface MedicineBatch {
   supplierId?: string;
 }
 
+/** وحدات صغرى سائبة من عبوة فُتحت من تشغيلة محددة */
+export interface LooseBatch {
+  batchId: string;
+  batchNumber: string;
+  expiryDate: string; // YYYY-MM-DD
+  units: number;
+  /** تكلفة العبوة الكاملة الأصلية (تكلفة الوحدة = unitCost ÷ unitsPerPack) */
+  unitCost: number;
+}
+
 export interface Medicine extends SyncMeta {
   id: string;
   barcode: string;
@@ -87,8 +97,10 @@ export interface Medicine extends SyncMeta {
   unitsPerPack?: number;
   subUnitName?: string; // شريط / حبة / أمبولة
   subUnitPrice?: number; // سعر الوحدة الصغرى (إن غاب يُحسب sellPrice ÷ unitsPerPack)
-  /** وحدات صغرى متبقية من عبوة مفتوحة */
+  /** وحدات صغرى متبقية من عبوة مفتوحة (مجموع looseBatches، يُزامَن تلقائياً) */
   looseUnits?: number;
+  /** السائب مرتبط بتشغيلته الأصلية: انتهاء وتكلفة كل جزء على حدة */
+  looseBatches?: LooseBatch[];
   /** حد أدنى لسعر البيع (اختياري) */
   minSellPrice?: number;
 }
@@ -116,6 +128,37 @@ export interface InvoiceItem {
   allocations?: BatchAllocation[];
   /** طريقة الاستعمال (تُطبع على ملصق الصرف) */
   directions?: string;
+  /** كمية مُرجعة من هذا السطر حتى الآن (بنفس وحدة البيع) لمنع المرتجع المكرر/الزائد */
+  returnedQuantity?: number;
+}
+
+/** سطر في مرتجع زبون */
+export interface SaleReturnLine {
+  medicineId: string;
+  medicineName: string;
+  saleUnit: 'pack' | 'sub';
+  quantity: number;
+  /** قيمة المرتجع للزبون (بعد الخصم والضريبة تناسبياً) */
+  amount: number;
+  /** تكلفة المرتجع المعكوسة */
+  cost: number;
+}
+
+/** مرتجع زبون / إلغاء جزئي أو كلي لفاتورة بيع */
+export interface SaleReturn {
+  id: string;
+  date: string;
+  items: SaleReturnLine[];
+  totalAmount: number;
+  /** نقد أُعيد من الدرج فعلاً */
+  cashRefund: number;
+  /** جزء خفّض دين الزبون بدل النقد */
+  debtReduction: number;
+  /** جزء أُعيد بغير النقد (بطاقة/تحويل) فلا يمس الدرج */
+  otherRefund: number;
+  actor: string;
+  reason?: string;
+  shiftId?: string;
 }
 
 /** بيانات الوصفة لأدوية الوصفة/الخاضعة للرقابة */
@@ -150,6 +193,12 @@ export interface SaleInvoice extends SyncMeta {
   shiftId?: string;
   /** المبلغ المُرجَع للزبون (الباقي) */
   changeGiven?: number;
+  /** الجزء النقدي من المدفوع (للدفع المختلط نقد+بطاقة)؛ غيابه = حسب paymentMethod */
+  cashAmount?: number;
+  /** الجزء غير النقدي من المدفوع (بطاقة/تحويل) */
+  cardAmount?: number;
+  status?: 'completed' | 'partially_returned' | 'returned' | 'cancelled';
+  returns?: SaleReturn[];
 }
 
 export type TransactionType = 'invoice' | 'purchase' | 'payment_in' | 'payment_out' | 'return';
@@ -167,6 +216,13 @@ export interface FinancialTransaction extends SyncMeta {
   referenceNumber: string;
   note: string;
   recordedBy: string;
+  /** الوردية التي حدثت فيها الحركة (إن وُجدت) لحساب درج النقد */
+  shiftId?: string;
+  /**
+   * أثر الحركة على درج النقد بإشارة: موجب = دخل الدرج (تحصيل دين نقداً)،
+   * سالب = خرج (دفع لشركة نقداً). غيابه في الحركات القديمة = يُستنتج من النوع.
+   */
+  cashEffect?: number;
 }
 
 export interface Expense extends SyncMeta {
@@ -177,6 +233,9 @@ export interface Expense extends SyncMeta {
   date: string;
   notes?: string;
   recordedBy: string;
+  /** طريقة دفع المصروف؛ غيابها في القديم = نقدي (كما كان يُفترض) */
+  paymentMethod?: 'cash' | 'card' | 'bank';
+  shiftId?: string;
 }
 
 export type UserRole = 'admin' | 'pharmacist' | 'accountant' | 'super_admin';
@@ -266,6 +325,7 @@ export type MovementType =
   | 'purchase'
   | 'bonus'
   | 'supplier_return'
+  | 'customer_return'
   | 'adjustment'
   | 'stocktake'
   | 'write_off'
@@ -286,6 +346,8 @@ export interface StockMovement extends SyncMeta {
   reference?: string; // رقم فاتورة بيع/شراء...
   note?: string;
   recordedBy: string;
+  /** قيمة التكلفة لهذه الحركة (للإتلاف/نقص الجرد/المرتجع) لحساب الربح الصافي */
+  costValue?: number;
 }
 
 export interface Shift extends SyncMeta {
@@ -298,6 +360,21 @@ export interface Shift extends SyncMeta {
   expectedCash?: number;
   difference?: number;
   notes?: string;
+  /** تفصيل معادلة الدرج عند الإغلاق (للتدقيق) */
+  cashBreakdown?: ShiftCashBreakdown;
+}
+
+/** معادلة درج النقد الكاملة لوردية */
+export interface ShiftCashBreakdown {
+  openingCash: number;
+  cashSales: number;
+  cashRefunds: number;
+  cashExpenses: number;
+  debtCollections: number;
+  supplierPayments: number;
+  otherCashIn: number;
+  otherCashOut: number;
+  expectedCash: number;
 }
 
 export interface AuditEntry extends SyncMeta {

@@ -1,0 +1,79 @@
+# TEMPLATE — not active yet.
+# The Muse GitHub App integration lacks the "Workflows" permission, so it
+# could not write .github/workflows/ci.yml directly (403 from the API).
+# To activate CI, pick ONE of these (takes a minute):
+#   A) GitHub UI: Add file -> Create new file -> name it
+#      .github/workflows/ci.yml -> paste everything below the header
+#      comment block -> Commit on this branch, then delete this file.
+#   B) Locally:  mkdir -p .github/workflows && \
+#        git mv docs/ci-workflow.yml .github/workflows/ci.yml
+#      then commit and push (and strip this header comment).
+#   C) Grant the Muse GitHub App the "Workflows" permission in the
+#      GitHub App settings, then ask Muse to push the file.
+#
+# Package manager decision (2026-12-30): npm is the one package
+# manager for this repo (README/CHANGES already document npm).
+# package-lock.json is committed and bun.lock was removed: it was
+# stale (still named "react-example" and listed removed packages).
+# Locally use:  npm ci        (exact install from the lockfile)
+#               npm install   (only when changing dependencies;
+#                              commit the updated package-lock.json)
+# Do not regenerate a bun.lock; .gitignore ignores it on purpose.
+#
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          # package.json engines: node >=20.19 (required by vite 8);
+          # "20" resolves to the latest Node 20.x, which satisfies it.
+          node-version: 20
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      # Reproducible install from the committed package-lock.json.
+      # (Previously `npm install` because no lockfile existed; and it
+      # would have failed anyway: the pinned esbuild@0.25.0 conflicted
+      # with vite@8.3.0's peerOptional esbuild ^0.27 || ^0.28. The
+      # unused esbuild/autoprefixer devDependencies were removed.)
+      - name: Install dependencies (npm ci)
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint (TypeScript)
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      # Non-blocking on purpose: a new advisory in a transitive
+      # build-time dependency should be visible in the log without
+      # blocking merges. Review it regularly; once the tree is clean
+      # of high/critical advisories, drop continue-on-error to make
+      # this step fail CI.
+      - name: Audit (non-blocking)
+        continue-on-error: true
+        run: npm audit --audit-level=high

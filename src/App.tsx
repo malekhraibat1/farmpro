@@ -41,18 +41,32 @@ import { ExpensesView } from './views/ExpensesView';
 import { InstanceLoginModal } from './components/InstanceLoginModal';
 import { FirstTimeSetupModal } from './components/FirstTimeSetupModal';
 import { InstanceService } from './services/instanceService';
-import { uid, round2 } from './services/saleService';
+import { uid, round2, localDateString, localDateTimeString, isFiniteNonNegative } from './services/saleService';
 import {
+  applyCustomerReturn,
   applySaleToMedicines,
   makeMovement,
   normalizeMedicine,
   normalizeMedicines,
-  receiveBatch,
   removeFromBatch,
+  removeLooseUnits,
   setBatchQuantity,
+  setLooseQuantity,
+  validateStocktakeCounts,
   packSizeOf,
   expiringBatches,
+  CustomerReturnRequestLine,
 } from './services/inventoryService';
+import {
+  applyPurchaseToMedicines,
+  entityDeletionBlocker,
+  recalculateLedger,
+  returnDirectionFor,
+  settleCustomerReturn,
+  shiftCashBreakdown,
+  validatePurchase,
+  validateShiftCash,
+} from './services/coreService';
 import { AuditService } from './services/auditService';
 import { AlertCircle, Key, Sparkles, CheckCircle2, AlertTriangle } from 'lucide-react';
 
@@ -67,6 +81,7 @@ const SettingsView = lazy(() => import('./views/SettingsView').then(m => ({ defa
 const SuperAdminView = lazy(() => import('./views/SuperAdminView').then(m => ({ default: m.SuperAdminView })));
 const PurchasesView = lazy(() => import('./views/PurchasesView').then(m => ({ default: m.PurchasesView })));
 const TransactionsView = lazy(() => import('./views/TransactionsView').then(m => ({ default: m.TransactionsView })));
+const PharmacyCareView = lazy(() => import('./views/PharmacyCareView').then(m => ({ default: m.PharmacyCareView })));
 
 export default function App() {
   // Toast notification state
@@ -96,7 +111,11 @@ export default function App() {
   // UI Navigation & Modals
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
   const [currentRole, setCurrentRole] = useState<UserRole>(() => AppStorage.getCurrentRole());
-  const [isLocked, setIsLocked] = useState(false);
+  const [isLocked, setIsLocked] = useState<boolean>(() => {
+    const st = AppStorage.getSettings();
+    // isPinRequired منفّذ: عند تفعيله ووجود PIN يبدأ البرنامج مقفلاً
+    return st.isPinRequired !== false && !!(st.pincodeHash || st.pincode);
+  });
   const [showSplash, setShowSplash] = useState(false);
   const [showAboutModal, setShowAboutModal] = useState(false);
   const [showSupabaseModal, setShowSupabaseModal] = useState(false);
@@ -363,72 +382,74 @@ export default function App() {
 
   const lowStockCount = (medicines || []).filter(m => m && m.stockQuantity <= m.minQuantity).length;
 
+  const currentShift = shifts.find(sh => !sh.closedAt) || null;
+
   // اسم المسؤول الحالي لتسجيله في الحركات وسجل التدقيق
   const actorName = (): string =>
     currentRole === 'pharmacist' || currentRole === 'accountant'
       ? 'صيدلي مناوب'
       : settings.ownerName || 'المدير';
 
-  // Add Transaction & Update Entity Balance
+  // Add Transaction & Update Entity Balance (مع إعادة حساب دفتر الحساب كاملاً)
   const handleAddTransaction = (
     entityId: string,
     amount: number,
     type: TransactionType,
     direction: 'debit' | 'credit',
     note: string,
-    referenceNumber: string
-  ) => {
+    referenceNumber: string,
+    opts: { customDate?: string; cashEffect?: number; shiftId?: string } = {}
+  ): boolean => {
     const entity = entities.find(e => e.id === entityId);
-    if (!entity) return;
-
+    if (!entity) {
+      showToast('الحساب غير موجود: لم تُسجَّل الحركة المالية.', 'error');
+      return false;
+    }
     if (!(amount > 0) || !Number.isFinite(amount)) {
       showToast('المبلغ يجب أن يكون رقماً أكبر من صفر.', 'error');
-      return;
+      return false;
     }
     amount = round2(amount);
-    const newBalance = round2(
-      direction === 'debit' ? entity.currentBalance + amount : entity.currentBalance - amount
-    );
-
-    const nowStr = new Date();
-    const dateFormatted = `${nowStr.toISOString().split('T')[0]} ${nowStr.toLocaleTimeString('ar-EG', {
-      hour: '2-digit',
-      minute: '2-digit',
-    })}`;
-
     const newTx: FinancialTransaction = {
       id: uid('tx'),
       entityId,
       entityName: entity.name,
-      date: dateFormatted,
+      date: opts.customDate || localDateTimeString(),
       amount,
       type,
       direction,
-      balanceAfter: newBalance,
+      balanceAfter: 0, // يُحسب في إعادة حساب الدفتر أدناه (يدعم الإدخال الرجعي)
       referenceNumber: referenceNumber || uid('REF').toUpperCase().slice(0, 14),
       note,
-      recordedBy: (currentRole === 'pharmacist' || currentRole === 'accountant' ? 'صيدلي مناوب' : (settings.ownerName || 'المدير')),
+      recordedBy: actorName(),
+      shiftId: opts.shiftId ?? currentShift?.id,
+      cashEffect: opts.cashEffect,
     };
-
-    setTransactions(prev => [newTx, ...prev]);
-
-    // Update entity
-    setEntities(prev =>
-      prev.map(e => (e.id === entityId ? { ...e, currentBalance: newBalance } : e))
-    );
-
-    // If currently selected entity for modal, update its state as well
+    const nextEntity: Entity = {
+      ...entity,
+      currentBalance: round2(entity.currentBalance + (direction === 'debit' ? amount : -amount)),
+    };
+    const recalculated = recalculateLedger(nextEntity, [newTx, ...transactions]);
+    setTransactions(recalculated.transactions);
+    setEntities(prev => prev.map(e => (e.id === entityId ? { ...nextEntity, currentBalance: recalculated.balance } : e)));
     if (selectedEntityForLedger && selectedEntityForLedger.id === entityId) {
-      setSelectedEntityForLedger(prev => (prev ? { ...prev, currentBalance: newBalance } : null));
+      setSelectedEntityForLedger({ ...nextEntity, currentBalance: recalculated.balance });
     }
+    return true;
   };
 
   // Add Entity
   const handleAddEntity = (newEntityData: Omit<Entity, 'id' | 'createdAt'>) => {
+    if (!Number.isFinite(newEntityData.currentBalance) || !isFiniteNonNegative(newEntityData.creditLimit)) {
+      showToast('رصيد الحساب أو حده الائتماني غير صالح.', 'error');
+      return;
+    }
     const newEnt: Entity = {
       ...newEntityData,
+      currentBalance: round2(newEntityData.currentBalance),
+      creditLimit: round2(newEntityData.creditLimit),
       id: uid('ent'),
-      createdAt: new Date().toISOString().split('T')[0],
+      createdAt: localDateString(),
     };
     setEntities(prev => [newEnt, ...prev]);
     showToast(`تمت إضافة ${newEnt.name} بنجاح`, 'success');
@@ -436,13 +457,21 @@ export default function App() {
 
   // Update Entity
   const handleUpdateEntity = (updated: Entity) => {
-    setEntities(prev => prev.map(e => (e.id === updated.id ? updated : e)));
+    if (!Number.isFinite(updated.currentBalance) || !isFiniteNonNegative(updated.creditLimit)) {
+      showToast('رصيد الحساب أو حده الائتماني غير صالح: لم يُحفظ التعديل.', 'error');
+      return;
+    }
+    // تغيير الرصيد يدوياً يعيد حساب balanceAfter لكل الحركات حتى لا ينكسر الدفتر
+    const recalculated = recalculateLedger(updated, transactions);
+    const finalEntity = { ...updated, currentBalance: recalculated.balance };
+    setTransactions(recalculated.transactions);
+    setEntities(prev => prev.map(e => (e.id === updated.id ? finalEntity : e)));
     // Sync entityName on transactions
     setTransactions(prev =>
       prev.map(t => (t.entityId === updated.id ? { ...t, entityName: updated.name } : t))
     );
     if (selectedEntityForLedger && selectedEntityForLedger.id === updated.id) {
-      setSelectedEntityForLedger(updated);
+      setSelectedEntityForLedger(finalEntity);
     }
     showToast(`تم تحديث بيانات ${updated.name} بنجاح`, 'success');
   };
@@ -450,6 +479,13 @@ export default function App() {
   // Delete Entity
   const handleDeleteEntity = (entityId: string) => {
     const target = entities.find(e => e.id === entityId);
+    if (target) {
+      const blocker = entityDeletionBlocker(target, transactions);
+      if (blocker) {
+        showToast(blocker, 'error');
+        return;
+      }
+    }
     AuditService.log('حذف حساب', `${target ? target.name : entityId} (الرصيد ${target ? target.currentBalance : '-'})`, actorName());
     setEntities(prev => prev.filter(e => e.id !== entityId));
     if (selectedEntityForLedger && selectedEntityForLedger.id === entityId) {
@@ -458,91 +494,170 @@ export default function App() {
     showToast(`تم حذف حساب ${target ? target.name : ''} بنجاح`, 'info');
   };
 
-  // Update Transaction
+  // Update Transaction (مع إعادة حساب balanceAfter لكل حركات الحساب)
   const handleUpdateTransaction = (updatedTx: FinancialTransaction) => {
     const oldTx = transactions.find(t => t.id === updatedTx.id);
     if (!oldTx) return;
-
-    // Calculate balance difference on entity
+    if (!(updatedTx.amount > 0) || !Number.isFinite(updatedTx.amount)) {
+      showToast('مبلغ الحركة يجب أن يكون رقماً أكبر من صفر.', 'error');
+      return;
+    }
+    const entity = entities.find(e => e.id === updatedTx.entityId);
+    if (!entity) {
+      showToast('حساب الحركة غير موجود: لم يُحفظ التعديل.', 'error');
+      return;
+    }
     const oldEffect = oldTx.direction === 'debit' ? oldTx.amount : -oldTx.amount;
     const newEffect = updatedTx.direction === 'debit' ? updatedTx.amount : -updatedTx.amount;
-    const diff = newEffect - oldEffect;
-
-    setTransactions(prev => prev.map(t => (t.id === updatedTx.id ? updatedTx : t)));
-
-    if (diff !== 0) {
-      setEntities(prev =>
-        prev.map(e => {
-          if (e.id === updatedTx.entityId) {
-            const nextBal = round2(e.currentBalance + diff);
-            return { ...e, currentBalance: nextBal };
-          }
-          return e;
-        })
-      );
-    }
-
+    const nextEntity = { ...entity, currentBalance: round2(entity.currentBalance + newEffect - oldEffect) };
+    const recalculated = recalculateLedger(
+      nextEntity,
+      transactions.map(t => (t.id === updatedTx.id ? { ...updatedTx, amount: round2(updatedTx.amount) } : t))
+    );
+    setTransactions(recalculated.transactions);
+    setEntities(prev => prev.map(e => (e.id === entity.id ? { ...nextEntity, currentBalance: recalculated.balance } : e)));
     AuditService.log('تعديل حركة مالية', `${oldTx.referenceNumber}: ${oldTx.amount} → ${updatedTx.amount} (${oldTx.entityName})`, actorName());
-    showToast('تم تحديث الحركة المالية بنجاح', 'success');
+    showToast('تم تحديث الحركة المالية وإعادة حساب الدفتر بنجاح', 'success');
   };
 
-  // Delete Transaction
+  // Delete Transaction (مع إعادة حساب balanceAfter)
   const handleDeleteTransaction = (transactionId: string) => {
     const targetTx = transactions.find(t => t.id === transactionId);
     if (!targetTx) return;
-
-    // Reverse financial effect on entity
+    const entity = entities.find(e => e.id === targetTx.entityId);
     const reversal = targetTx.direction === 'debit' ? -targetTx.amount : targetTx.amount;
-
-    setTransactions(prev => prev.filter(t => t.id !== transactionId));
-
-    setEntities(prev =>
-      prev.map(e => {
-        if (e.id === targetTx.entityId) {
-          const nextBal = round2(e.currentBalance + reversal);
-          return { ...e, currentBalance: nextBal };
-        }
-        return e;
-      })
-    );
-
+    const remaining = transactions.filter(t => t.id !== transactionId);
+    if (entity) {
+      const nextEntity = { ...entity, currentBalance: round2(entity.currentBalance + reversal) };
+      const recalculated = recalculateLedger(nextEntity, remaining);
+      setTransactions(recalculated.transactions);
+      setEntities(prev => prev.map(e => (e.id === entity.id ? { ...nextEntity, currentBalance: recalculated.balance } : e)));
+    } else {
+      setTransactions(remaining);
+    }
     AuditService.log('حذف حركة مالية', `${targetTx.referenceNumber}: ${targetTx.amount} (${targetTx.entityName})`, actorName());
-    showToast(`تم حذف الحركة ${targetTx.referenceNumber} بنجاح`, 'info');
+    showToast(`تم حذف الحركة ${targetTx.referenceNumber} وإعادة حساب الدفتر بنجاح`, 'info');
   };
 
-  // الوردية المفتوحة حالياً (إن وُجدت)
-  const currentShift = shifts.find(sh => !sh.closedAt) || null;
-
-  // Complete a Sale Invoice from POS
-  const handleCompleteSale = (sale: SaleInvoice) => {
-    if (sales.some(s => s.invoiceNumber === sale.invoiceNumber)) return; // منع التسجيل المزدوج
-    const saleWithShift: SaleInvoice = currentShift ? { ...sale, shiftId: currentShift.id } : sale;
-
-    // 1. خصم المخزون (الأقدم انتهاءً أولاً) وتوليد حركات المخزون
+  // Complete a Sale Invoice from POS — ذرّياً: فشل خصم المخزون يوقف كل شيء
+  const handleCompleteSale = (sale: SaleInvoice): boolean => {
+    if (sales.some(s => s.invoiceNumber === sale.invoiceNumber)) {
+      showToast(`الفاتورة ${sale.invoiceNumber} مسجلة أصلاً، لم تُكرَّر.`, 'error');
+      return false;
+    }
+    if (
+      !isFiniteNonNegative(sale.finalAmount) || !isFiniteNonNegative(sale.paidAmount) ||
+      !isFiniteNonNegative(sale.remainingAmount) || !isFiniteNonNegative(sale.discount) ||
+      !isFiniteNonNegative(sale.tax) || sale.items.some(it => !Number.isInteger(it.quantity) || it.quantity <= 0 || !isFiniteNonNegative(it.unitPrice))
+    ) {
+      showToast('بيانات الفاتورة غير صالحة (مبالغ/كميات غير منتهية أو سالبة): لم تُحفظ الفاتورة.', 'error');
+      return false;
+    }
+    if (sale.remainingAmount > 0 && (!sale.entityId || !entities.some(e => e.id === sale.entityId))) {
+      showToast('يوجد دين على الفاتورة والحساب غير موجود: لم تُحفظ الفاتورة حتى لا يضيع الدين.', 'error');
+      return false;
+    }
+    const saleWithShift: SaleInvoice = {
+      ...sale,
+      shiftId: currentShift?.id,
+      cashAmount: sale.cashAmount ?? (sale.paymentMethod === 'cash' ? sale.paidAmount : 0),
+      cardAmount: sale.cardAmount ?? (sale.paymentMethod === 'card' ? sale.paidAmount : 0),
+      status: sale.status || 'completed',
+    };
     const applied = applySaleToMedicines(medicines, saleWithShift.items, {
       invoiceNumber: saleWithShift.invoiceNumber,
       actor: saleWithShift.cashierName,
     });
     if (applied.failures.length > 0) {
-      console.warn('Sale stock failures:', applied.failures);
+      // لا فاتورة ولا دين ولا أثر وردية عند فشل الخصم
+      showToast(`لم تُحفظ الفاتورة: تعذّر خصم المخزون. ${applied.failures.join(' ')}`, 'error');
+      return false;
     }
+    const finalSale: SaleInvoice = { ...saleWithShift, items: applied.items };
     setMedicines(applied.medicines);
     setMovements(prev => [...prev, ...applied.movements]);
-
-    // 2. حفظ الفاتورة
-    setSales(prev => [saleWithShift, ...prev]);
-
-    // 3. إذا كان البيع آجلاً: تسجيل الحركة المالية وتحديث رصيد الحساب
-    if (saleWithShift.entityId && saleWithShift.remainingAmount > 0) {
+    setSales(prev => [finalSale, ...prev]);
+    if (finalSale.entityId && finalSale.remainingAmount > 0) {
       handleAddTransaction(
-        saleWithShift.entityId,
-        saleWithShift.remainingAmount,
+        finalSale.entityId,
+        finalSale.remainingAmount,
         'invoice',
         'debit',
-        `فاتورة مبيعات آجل رقم ${saleWithShift.invoiceNumber}`,
-        saleWithShift.invoiceNumber
+        `فاتورة مبيعات آجل رقم ${finalSale.invoiceNumber}`,
+        finalSale.invoiceNumber,
+        { cashEffect: 0 }
       );
     }
+    if (!currentShift && (finalSale.cashAmount || 0) > 0) {
+      showToast('تنبيه: بيع نقدي بلا وردية مفتوحة — لن يدخل درج أي وردية.', 'info');
+    }
+    return true;
+  };
+
+  // مرتجع زبون / إلغاء فاتورة بيع: يعكس المخزون والنقد/الدين والوردية بسجل تدقيق
+  const handleCustomerReturn = (
+    invoiceId: string,
+    requested: CustomerReturnRequestLine[],
+    reason: string
+  ): { ok: boolean; error?: string } => {
+    if (currentRole === 'pharmacist' || currentRole === 'accountant') {
+      return { ok: false, error: 'مرتجع الزبائن وإلغاء الفواتير يتطلب صلاحية المدير.' };
+    }
+    const invoice = sales.find(x => x.id === invoiceId);
+    if (!invoice) return { ok: false, error: 'الفاتورة غير موجودة.' };
+    const result = applyCustomerReturn(medicines, invoice, requested, { actor: actorName() });
+    if (!result.ok) return { ok: false, error: result.errors.join(' ') };
+    const settle = settleCustomerReturn(invoice, result.totalAmount);
+    const returnRecord = {
+      id: uid('sret'),
+      date: localDateTimeString(),
+      items: result.lines,
+      totalAmount: result.totalAmount,
+      cashRefund: settle.cashRefund,
+      debtReduction: settle.debtReduction,
+      otherRefund: settle.otherRefund,
+      actor: actorName(),
+      reason: reason || undefined,
+      shiftId: currentShift?.id,
+    };
+    const updatedInvoice: SaleInvoice = {
+      ...result.invoice,
+      remainingAmount: round2(Math.max(0, invoice.remainingAmount - settle.debtReduction)),
+      paidAmount: round2(Math.max(0, invoice.paidAmount - settle.cashRefund - settle.otherRefund)),
+      cashAmount: round2(Math.max(0, (invoice.cashAmount ?? (invoice.paymentMethod === 'cash' ? invoice.paidAmount : 0)) - settle.cashRefund)),
+      paymentStatus:
+        result.invoice.status === 'returned'
+          ? 'paid'
+          : round2(Math.max(0, invoice.remainingAmount - settle.debtReduction)) === 0
+            ? 'paid'
+            : invoice.paidAmount - settle.cashRefund - settle.otherRefund > 0
+              ? 'partial'
+              : 'unpaid',
+      returns: [...(invoice.returns || []), returnRecord],
+    };
+    setMedicines(result.medicines);
+    setMovements(prev => [...prev, ...result.movements]);
+    setSales(prev => prev.map(x => (x.id === invoice.id ? updatedInvoice : x)));
+    if (invoice.entityId && settle.debtReduction > 0) {
+      const entity = entities.find(e => e.id === invoice.entityId);
+      handleAddTransaction(
+        invoice.entityId,
+        settle.debtReduction,
+        'return',
+        entity ? returnDirectionFor(entity.type) : 'credit',
+        `مرتجع زبون من فاتورة ${invoice.invoiceNumber}${reason ? ' - ' + reason : ''}`,
+        invoice.invoiceNumber,
+        { cashEffect: 0 }
+      );
+    }
+    AuditService.log(
+      result.invoice.status === 'returned' ? 'إلغاء فاتورة بيع (مرتجع كامل)' : 'مرتجع زبون',
+      `${invoice.invoiceNumber}: قيمة ${result.totalAmount}، نقد مُعاد ${settle.cashRefund}، تخفيض دين ${settle.debtReduction}${reason ? '، السبب: ' + reason : ''}`,
+      actorName()
+    );
+    const warn = result.warnings.length ? ` ${result.warnings.join(' ')}` : '';
+    showToast(`تم تسجيل المرتجع بقيمة ${result.totalAmount}.${warn}`, result.warnings.length ? 'info' : 'success');
+    return { ok: true };
   };
 
   // Inventory handlers
@@ -618,32 +733,61 @@ export default function App() {
     AuditService.log('استيراد Excel', `جديد ${normalizedNew.length}، محدَّث ${normalizedUpd.length}`, actorName());
   };
 
-  // إخراج مخزون: مرتجع لشركة أو إتلاف أو تسوية جرد
+  // إخراج مخزون: مرتجع لشركة أو إتلاف (عبوات وسائب) — ذرّي وبصوت عالٍ عند أي خطأ
   const handleRemoveStock = (
-    items: { medicineId: string; batchId: string; packs: number }[],
+    items: { medicineId: string; batchId: string; packs: number; looseUnits?: number }[],
     kind: 'supplier_return' | 'write_off',
     opts: { entityId?: string; note?: string } = {}
   ): { ok: boolean; error?: string; value: number } => {
+    if (kind === 'supplier_return' && opts.entityId && !entities.some(e => e.id === opts.entityId)) {
+      return { ok: false, error: 'الشركة المختارة غير موجودة في الحسابات: لم يُنفَّذ المرتجع.', value: 0 };
+    }
+    const seen = new Set<string>();
+    for (const it of items) {
+      const key = `${it.medicineId}|${it.batchId}`;
+      if (seen.has(key)) return { ok: false, error: 'تشغيلة مكررة في العملية: تُخصم كل تشغيلة مرة واحدة فقط.', value: 0 };
+      seen.add(key);
+    }
     let working = [...medicines];
     const moves: StockMovement[] = [];
     let value = 0;
     for (const it of items) {
       const idx = working.findIndex(m => m.id === it.medicineId);
-      if (idx < 0) return { ok: false, error: 'صنف غير موجود', value: 0 };
-      const med = normalizeMedicine(working[idx]);
+      if (idx < 0) return { ok: false, error: 'صنف غير موجود في المخزون: لم تُنفَّذ العملية.', value: 0 };
+      let med = normalizeMedicine(working[idx]);
       const batch = med.batches?.find(b => b.id === it.batchId);
-      const r = removeFromBatch(med, it.batchId, it.packs);
-      if (!r.ok || !r.medicine) return { ok: false, error: r.error, value: 0 };
-      working[idx] = r.medicine;
-      value += round2(it.packs * (batch?.purchasePrice || 0));
+      const looseEntry = med.looseBatches?.find(l => l.batchId === it.batchId);
+      let itemValue = 0;
+      if (it.packs > 0) {
+        const r = removeFromBatch(med, it.batchId, it.packs);
+        if (!r.ok || !r.medicine) return { ok: false, error: r.error, value: 0 };
+        med = r.medicine;
+        itemValue += round2(it.packs * (batch?.purchasePrice || 0));
+      } else if (!Number.isInteger(it.packs) || it.packs < 0) {
+        return { ok: false, error: 'كمية العبوات غير صالحة.', value: 0 };
+      }
+      const looseQty = it.looseUnits || 0;
+      if (looseQty > 0) {
+        const r = removeLooseUnits(med, it.batchId, looseQty);
+        if (!r.ok || !r.medicine) return { ok: false, error: r.error, value: 0 };
+        med = r.medicine;
+        itemValue += r.value;
+      } else if (!Number.isInteger(looseQty) || looseQty < 0) {
+        return { ok: false, error: 'كمية السائب غير صالحة.', value: 0 };
+      }
+      if (it.packs === 0 && looseQty === 0) continue;
+      working[idx] = med;
+      value += round2(itemValue);
       moves.push(
         makeMovement({
           med,
           type: kind,
           packsDelta: -it.packs,
-          batchNumber: batch?.batchNumber,
+          unitsDelta: -looseQty,
+          batchNumber: batch?.batchNumber || looseEntry?.batchNumber,
           note: opts.note || (kind === 'supplier_return' ? 'مرتجع لشركة' : 'إتلاف'),
           actor: actorName(),
+          costValue: round2(itemValue),
         })
       );
     }
@@ -655,120 +799,150 @@ export default function App() {
       `${items.length} تشغيلة بقيمة تكلفة ${value}${opts.note ? ' - ' + opts.note : ''}`,
       actorName()
     );
-    // مرتجع لشركة: يُسجَّل لنا رصيد (ينقص ما علينا لها)
     if (kind === 'supplier_return' && opts.entityId && value > 0) {
-      handleAddTransaction(opts.entityId, value, 'return', 'debit', `مرتجع أدوية للشركة${opts.note ? ' - ' + opts.note : ''}`, uid('RET').toUpperCase().slice(0, 14));
+      const entity = entities.find(e => e.id === opts.entityId);
+      const recorded = handleAddTransaction(
+        opts.entityId, value, 'return',
+        entity ? returnDirectionFor(entity.type) : 'debit',
+        `مرتجع أدوية للشركة${opts.note ? ' - ' + opts.note : ''}`,
+        uid('RET').toUpperCase().slice(0, 14),
+        { cashEffect: 0 }
+      );
+      if (!recorded) showToast('نُفّذ المرتجع مخزونياً لكن تعذّر تسجيل رصيده على حساب الشركة: راجعه يدوياً.', 'error');
     }
     return { ok: true, value };
   };
 
-  // تسوية جرد: ضبط كميات التشغيلات على ما عُدَّ فعلياً
-  const handleStocktake = (counts: { medicineId: string; batchId: string; counted: number }[]): number => {
+  // تسوية جرد: عبوات وسائب، تحقق صارم، وقيمة فرق بالتكلفة للربح الصافي
+  const handleStocktake = (
+    counts: { medicineId: string; batchId: string; counted: number; loose?: boolean }[]
+  ): number => {
+    const errors = validateStocktakeCounts(counts);
+    if (errors.length) {
+      showToast(`لم تُطبَّق تسوية الجرد: ${errors.join(' ')}`, 'error');
+      return 0;
+    }
     let working = [...medicines];
     const moves: StockMovement[] = [];
     for (const c of counts) {
       const idx = working.findIndex(m => m.id === c.medicineId);
-      if (idx < 0) continue;
+      if (idx < 0) {
+        showToast('صنف في الجرد غير موجود في المخزون: لم تُطبَّق التسوية.', 'error');
+        return 0;
+      }
       const before = normalizeMedicine(working[idx]);
-      const batch = before.batches?.find(b => b.id === c.batchId);
-      const r = setBatchQuantity(before, c.batchId, c.counted);
-      if (!r || r.delta === 0) continue;
-      working[idx] = r.medicine;
-      moves.push(
-        makeMovement({
-          med: before,
-          type: 'stocktake',
-          packsDelta: r.delta,
-          batchNumber: batch?.batchNumber,
-          note: `جرد: النظام ${batch?.quantity} ← المعدود ${c.counted}`,
-          actor: actorName(),
-        })
-      );
+      if (c.loose) {
+        const entry = before.looseBatches?.find(l => l.batchId === c.batchId);
+        const r = setLooseQuantity(before, c.batchId, c.counted);
+        if (!r) {
+          showToast(`سائب "${before.tradeName}" المعدود بلا تشغيلة أصلية: لا يُسوّى تلقائياً.`, 'error');
+          return 0;
+        }
+        if (r.delta === 0) continue;
+        working[idx] = r.medicine;
+        moves.push(makeMovement({
+          med: before, type: 'stocktake', packsDelta: 0, unitsDelta: r.delta,
+          batchNumber: entry?.batchNumber,
+          note: `جرد سائب: النظام ${entry?.units ?? 0} ← المعدود ${c.counted}`,
+          actor: actorName(), costValue: round2(-r.valueDelta),
+        }));
+      } else {
+        const batch = before.batches?.find(b => b.id === c.batchId);
+        if (!batch) {
+          showToast(`تشغيلة في جرد "${before.tradeName}" غير موجودة: لم تُطبَّق التسوية.`, 'error');
+          return 0;
+        }
+        const r = setBatchQuantity(before, c.batchId, c.counted);
+        if (!r || r.delta === 0) continue;
+        working[idx] = r.medicine;
+        moves.push(makeMovement({
+          med: before, type: 'stocktake', packsDelta: r.delta,
+          batchNumber: batch.batchNumber,
+          note: `جرد: النظام ${batch.quantity} ← المعدود ${c.counted}`,
+          actor: actorName(), costValue: round2(-r.delta * batch.purchasePrice),
+        }));
+      }
     }
     if (moves.length) {
       setMedicines(working);
       setMovements(prev => [...prev, ...moves]);
-      AuditService.log('تسوية جرد', `${moves.length} تشغيلة عُدِّلت كمياتها`, actorName());
+      AuditService.log('تسوية جرد', `${moves.length} سطر جرد عُدِّلت كمياته`, actorName());
     }
     return moves.length;
   };
 
-  // فاتورة شراء من شركة: تُدخل المخزون كتشغيلات (مع البونص) وتسجّل الدين
-  const handleAddPurchase = (inv: PurchaseInvoice) => {
-    let working = [...medicines];
-    const moves: StockMovement[] = [];
-    const net = inv.subtotal > 0 ? inv.total / inv.subtotal : 1; // نسبة الخصم على سعر الوحدة
-    for (const line of inv.lines) {
-      const idx = working.findIndex(m => m.id === line.medicineId);
-      if (idx < 0) continue;
-      const totalPacks = line.quantity + (line.bonusQuantity || 0);
-      if (totalPacks <= 0) continue;
-      // التكلفة الفعلية للعبوة = قيمة السطر بعد الخصم ÷ (المشتري + البونص)
-      const effectiveCost = round2((line.lineTotal * net) / totalPacks);
-      const before = working[idx];
-      working[idx] = receiveBatch(before, {
-        batchNumber: line.batchNumber,
-        expiryDate: line.expiryDate,
-        quantity: totalPacks,
-        unitCost: effectiveCost,
-        receivedAt: inv.date,
-        supplierId: inv.supplierId,
-      });
-      moves.push(
-        makeMovement({ med: before, type: 'purchase', packsDelta: line.quantity, batchNumber: line.batchNumber, reference: inv.number, note: `شراء من ${inv.supplierName}`, actor: inv.recordedBy })
-      );
-      if (line.bonusQuantity > 0) {
-        moves.push(
-          makeMovement({ med: before, type: 'bonus', packsDelta: line.bonusQuantity, batchNumber: line.batchNumber, reference: inv.number, note: 'بونص', actor: inv.recordedBy })
-        );
-      }
+  // فاتورة شراء: تحقق كامل وذرّية مال+مخزون ومنع تكرار
+  const handleAddPurchase = (inv: PurchaseInvoice): boolean => {
+    const errors = validatePurchase(inv, { medicines, entities, existing: purchases });
+    if (errors.length) {
+      showToast(`لم تُسجَّل فاتورة الشراء: ${errors.join(' ')}`, 'error');
+      return false;
     }
-    setMedicines(working);
-    setMovements(prev => [...prev, ...moves]);
+    const applied = applyPurchaseToMedicines(medicines, inv);
+    if (!applied.ok) {
+      showToast(`لم تُسجَّل فاتورة الشراء: ${applied.errors.join(' ')}`, 'error');
+      return false;
+    }
+    setMedicines(applied.medicines);
+    setMovements(prev => [...prev, ...applied.movements]);
     setPurchases(prev => [inv, ...prev]);
     if (inv.remainingAmount > 0) {
-      handleAddTransaction(inv.supplierId, inv.remainingAmount, 'purchase', 'credit', `فاتورة شراء ${inv.number}${inv.supplierInvoiceNumber ? ' (فاتورة المورد ' + inv.supplierInvoiceNumber + ')' : ''}`, inv.number);
+      handleAddTransaction(inv.supplierId, inv.remainingAmount, 'purchase', 'credit',
+        `فاتورة شراء ${inv.number}${inv.supplierInvoiceNumber ? ' (فاتورة المورد ' + inv.supplierInvoiceNumber + ')' : ''}`,
+        inv.number, { cashEffect: 0 });
     }
     showToast(`تم تسجيل فاتورة الشراء ${inv.number} وإدخال الأصناف إلى المخزون`, 'success');
+    return true;
   };
 
-  // الورديات
+  // الورديات: معادلة درج كاملة ورفض السالب
   const handleOpenShift = (openingCash: number) => {
     if (currentShift) return;
+    const err = validateShiftCash(openingCash, 'رصيد افتتاح الوردية');
+    if (err) { showToast(err, 'error'); return; }
     const sh: Shift = { id: uid('shift'), cashierName: actorName(), openedAt: new Date().toISOString(), openingCash: round2(openingCash) };
     setShifts(prev => [sh, ...prev]);
     showToast('تم فتح الوردية', 'success');
   };
 
-  const shiftCashSales = (shiftId: string): number =>
-    round2(sales.filter(s => s.shiftId === shiftId).reduce((sum, s) => sum + (s.paymentMethod === 'cash' ? s.paidAmount : 0), 0));
-
   const handleCloseShift = (counted: number, notes: string) => {
     if (!currentShift) return;
-    const expected = round2(currentShift.openingCash + shiftCashSales(currentShift.id));
+    const err = validateShiftCash(counted, 'النقد المعدود');
+    if (err) { showToast(err, 'error'); return; }
+    const breakdown = shiftCashBreakdown(currentShift, { sales, expenses, transactions });
     const closed: Shift = {
       ...currentShift,
       closedAt: new Date().toISOString(),
       countedCash: round2(counted),
-      expectedCash: expected,
-      difference: round2(counted - expected),
+      expectedCash: breakdown.expectedCash,
+      difference: round2(counted - breakdown.expectedCash),
+      cashBreakdown: breakdown,
       notes,
     };
     setShifts(prev => prev.map(sh => (sh.id === closed.id ? closed : sh)));
-    AuditService.log('إغلاق وردية', `المتوقع ${expected}، المعدود ${closed.countedCash}، الفرق ${closed.difference}`, actorName());
+    AuditService.log('إغلاق وردية', `المتوقع ${breakdown.expectedCash} (مبيعات نقدية ${breakdown.cashSales}، مرتجعات ${breakdown.cashRefunds}، مصاريف نقدية ${breakdown.cashExpenses}، تحصيل ديون ${breakdown.debtCollections}، دفعات شركات ${breakdown.supplierPayments})، المعدود ${closed.countedCash}، الفرق ${closed.difference}`, actorName());
     showToast(`تم إغلاق الوردية. الفرق: ${closed.difference}`, closed.difference === 0 ? 'success' : 'info');
   };
 
   // Expenses handlers
   const handleAddExpense = (newExp: Omit<Expense, 'id'>) => {
+    if (!(newExp.amount > 0) || !Number.isFinite(newExp.amount)) {
+      showToast('مبلغ المصروف يجب أن يكون رقماً أكبر من صفر.', 'error');
+      return;
+    }
     const exp: Expense = {
       ...newExp,
+      amount: round2(newExp.amount),
+      paymentMethod: newExp.paymentMethod || 'cash',
+      shiftId: newExp.shiftId ?? currentShift?.id,
       id: uid('exp'),
     };
     setExpenses(prev => [exp, ...prev]);
   };
 
   const handleDeleteExpense = (id: string) => {
+    const target = expenses.find(e => e.id === id);
+    if (target) AuditService.log('حذف مصروف', `${target.title}: ${target.amount}`, actorName());
     setExpenses(prev => prev.filter(e => e.id !== id));
   };
 
@@ -779,7 +953,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `نسخة_فارما_برو_${new Date().toISOString().split('T')[0]}.json`;
+    link.download = `نسخة_فارما_برو_${localDateString()}.json`;
     link.click();
     URL.revokeObjectURL(url);
     AppStorage.markBackupDone();
@@ -835,9 +1009,14 @@ export default function App() {
   };
 
   // Super Admin Handlers
+  // السوبر أدمن لا يُفتح بزر: يتطلب PIN السوبر أدمن عبر شاشة القفل
   const handleOpenSuperAdmin = () => {
-    setCurrentRole('super_admin');
-    setCurrentTab('super_admin');
+    if (currentRole === 'super_admin') {
+      setCurrentTab('super_admin');
+      return;
+    }
+    setIsLocked(true);
+    showToast('أدخل رمز السوبر أدمن للمتابعة إلى تنشيط النسخة.', 'info');
   };
 
   const handleClearSalesAndLedgers = () => {
@@ -934,11 +1113,10 @@ export default function App() {
   };
 
   // Check license expiry
-  const todayDate = new Date();
-  const licenseExpiry = new Date(settings.license?.expiryDate || '2099-12-31');
   const isLicenseExpired =
     !settings.license?.isActivated ||
-    (settings.license?.planType !== 'lifetime' && licenseExpiry < todayDate);
+    (settings.license?.planType !== 'lifetime' &&
+      (settings.license?.expiryDate || '2099-12-31').slice(0, 10) < localDateString());
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 flex flex-col font-sans selection:bg-cyan-500 selection:text-white transition-colors duration-300">
@@ -979,7 +1157,7 @@ export default function App() {
         superAdminPin={settings.superAdminPin}
         superAdminPinHash={settings.superAdminPinHash}
         superAdminPinSalt={settings.superAdminPinSalt}
-        onOpenSuperAdminDirectly={handleOpenSuperAdmin}
+        pinRequired={settings.isPinRequired !== false}
       />
 
       <Suspense fallback={null}>
@@ -1164,26 +1342,11 @@ export default function App() {
               settings={settings}
               currentRole={currentRole}
               onAddTransaction={(entId, amt, type, dir, note, ref, customDate) => {
-                const entity = entities.find(e => e.id === entId);
-                if (!entity) return;
-                const newBalance = dir === 'debit' ? entity.currentBalance + amt : entity.currentBalance - amt;
-                const dateFormatted = customDate || new Date().toISOString().replace('T', ' ').slice(0, 16);
-                const newTx: FinancialTransaction = {
-                  id: uid('tx'),
-                  entityId: entId,
-                  entityName: entity.name,
-                  date: dateFormatted,
-                  amount: amt,
-                  type,
-                  direction: dir,
-                  balanceAfter: newBalance,
-                  referenceNumber: ref || uid('REF').toUpperCase().slice(0, 14),
-                  note,
-                  recordedBy: (currentRole === 'pharmacist' || currentRole === 'accountant' ? 'صيدلي مناوب' : (settings.ownerName || 'المدير')),
-                };
-                setTransactions(prev => [newTx, ...prev]);
-                setEntities(prev => prev.map(e => (e.id === entId ? { ...e, currentBalance: newBalance } : e)));
-                showToast('تم تسجيل الحركة بنجاح', 'success');
+                const ok = handleAddTransaction(entId, amt, type, dir, note, ref, {
+                  customDate: customDate ? customDate.replace('T', ' ') : undefined,
+                  cashEffect: type === 'payment_in' ? amt : type === 'payment_out' ? -amt : 0,
+                });
+                if (ok) showToast('تم تسجيل الحركة وإعادة حساب الدفتر بنجاح', 'success');
               }}
               onUpdateTransaction={handleUpdateTransaction}
               onDeleteTransaction={handleDeleteTransaction}
@@ -1198,6 +1361,9 @@ export default function App() {
               settings={settings}
               currentRole={currentRole}
               onCompleteSale={handleCompleteSale}
+              onCustomerReturn={handleCustomerReturn}
+              expenses={expenses}
+              transactions={transactions}
               sales={sales}
               currentShift={currentShift}
               onOpenShift={handleOpenShift}
@@ -1233,6 +1399,15 @@ export default function App() {
             />
           )}
 
+          {currentTab === 'pharmacy_care' && (
+            <PharmacyCareView
+              medicines={medicines}
+              entities={entities}
+              settings={settings}
+              currentRole={currentRole}
+            />
+          )}
+
           {currentTab === 'expenses' && (
             <ExpensesView
               expenses={expenses}
@@ -1252,6 +1427,7 @@ export default function App() {
               settings={settings}
               currentRole={currentRole}
               shifts={shifts}
+              movements={movements}
             />
           )}
 

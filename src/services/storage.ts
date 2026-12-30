@@ -1,4 +1,10 @@
 import {
+  clearCareData,
+  loadCareDataResult,
+  saveCareData,
+  validateCareData,
+} from './pharmacyCareService';
+import {
   Entity,
   Medicine,
   SaleInvoice,
@@ -33,6 +39,7 @@ import {
 import { CryptoService } from './cryptoService';
 import { idbGetAll, idbQueueSet, idbFlush, idbHealthy, idbSupported, requestPersistentStorage, storageEstimate } from './idbStore';
 import { normalizeMedicines } from './inventoryService';
+import { stripSettingsSecrets, hasSettingsSecrets } from './coreService';
 
 // Re-export seed data for components that import them
 export {
@@ -761,7 +768,8 @@ export class AppStorage {
   }
 
   // Backup & Restore
-  static exportFullBackup(instanceId?: string): string {
+  /** تصدير عادي بلا أسرار/تجزئات؛ الأسرار فقط داخل النسخة المشفرة بكلمة مرور */
+  static exportFullBackup(instanceId?: string, includeSecrets = false): string {
     const active = instanceId || this.getActiveInstanceId();
     const backup = {
       instanceId: active,
@@ -771,11 +779,16 @@ export class AppStorage {
       transactions: this.getTransactions(active),
       expenses: this.getExpenses(active),
       purchases: this.getPurchases(active),
+      // بيانات خدمات الصيدلية/المرضى تدخل النسخة (المشفّرة) العامة.
+      // إن كانت تالفة محلياً يُضمَّن أصلها الخام للاسترداد بدل بيانات فارغة تمسحها عند الاستعادة.
+      ...(loadCareDataResult(active).status === 'corrupt'
+        ? { pharmacyCareRawCorrupt: (() => { try { return window.localStorage.getItem(active === 'default' ? 'pharma_care_v1' : `pharma_care_v1_inst_${active}`); } catch { return null; } })() }
+        : { pharmacyCare: loadCareDataResult(active).data }),
       movements: this.getMovements(active),
       shifts: this.getShifts(active),
       audit: this.getAudit(active),
       tombstones: this.getTombstones(active),
-      settings: this.getSettings(active),
+      settings: includeSecrets ? this.getSettings(active) : stripSettingsSecrets(this.getSettings(active)),
       exportedAt: new Date().toISOString(),
       version: '4.0',
     };
@@ -783,7 +796,7 @@ export class AppStorage {
   }
 
   static async exportEncryptedBackup(password?: string, instanceId?: string): Promise<string> {
-    const raw = this.exportFullBackup(instanceId);
+    const raw = this.exportFullBackup(instanceId, true);
     return await CryptoService.exportEncryptedBackup(raw, password);
   }
 
@@ -824,8 +837,22 @@ export class AppStorage {
       if (audit) this.saveAudit(stampRecords(audit, now), target, noTrack);
       const tombstones = arr(data.tombstones);
       if (tombstones) this.saveTombstones(tombstones, target);
+      // بيانات الخدمات: تُتحقق كاملة قبل الحفظ؛ نسخة قديمة بلا pharmacyCare
+      // تترك بيانات الخدمات الحالية كما هي (لا مسح).
+      let careData: ReturnType<typeof validateCareData>['data'];
+      if ('pharmacyCare' in data) {
+        const v = validateCareData(data.pharmacyCare);
+        if (!v.ok) return false;
+        careData = v.data;
+      }
+      if (careData && !saveCareData(careData, target).ok) return false;
       if (data.settings && typeof data.settings === 'object') {
-        this.saveSettings({ ...data.settings, updatedAt: now, version: (data.settings.version || 1) + 1 }, target, { preserveStamps: true });
+        // نسخة عادية بلا أسرار: نحتفظ بأسرار الجهاز الحالي حتى لا يُقفل على صاحبه
+        const incoming = data.settings as AppSettings;
+        const mergedSettings = hasSettingsSecrets(incoming)
+          ? incoming
+          : { ...incoming, ...Object.fromEntries(Object.entries(this.getSettings(target)).filter(([k]) => /pin|password|salt/i.test(k))) };
+        this.saveSettings({ ...mergedSettings, updatedAt: now, version: ((mergedSettings as AppSettings).version || 1) + 1 }, target, { preserveStamps: true });
       }
       return true;
     } catch (e) {
@@ -857,6 +884,7 @@ export class AppStorage {
     this.saveMovements([], target, { trackDeletions: false });
     this.saveShifts([], target, { trackDeletions: false });
     this.saveAudit([], target, { trackDeletions: false });
+    clearCareData(target); // مسح فعلي لبيانات المرضى/الخدمات ونسخها المحلية
     if (target === 'default') this.saveSettings(defaultSettings, 'default');
   }
 
@@ -872,5 +900,6 @@ export class AppStorage {
     this.saveMovements([], target, { trackDeletions: false });
     this.saveShifts([], target, { trackDeletions: false });
     this.saveAudit([], target, { trackDeletions: false });
+    clearCareData(target); // بيانات تجريبية لا تختلط بملفات مرضى حقيقية
   }
 }

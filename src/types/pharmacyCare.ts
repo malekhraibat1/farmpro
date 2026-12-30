@@ -17,6 +17,8 @@ export interface PatientProfile {
   insurerId?: string;
   memberNumber?: string;
   createdAt: string;
+  /** أرشفة بدل الحذف عند وجود سجلات مرتبطة (لا يتيمات) */
+  archivedAt?: string;
 }
 
 /** وصفة متكررة (دواء مزمن): تُعاد كل cycleDays يوماً */
@@ -40,6 +42,8 @@ export interface LoyaltyTxn {
   points: number;
   reason: string;
   amount?: number;
+  /** مرجع الفاتورة/العملية — إلزامي للكسب الجديد ومنع التكرار */
+  invoiceRef?: string;
 }
 
 export interface Insurer {
@@ -68,6 +72,8 @@ export interface InsuranceClaim {
   claimNumber?: string; // رقم المطالبة عند شركة التأمين
   submittedAt?: string;
   paidAmount?: number;
+  /** آخر دفعة جزئية من شركة التأمين */
+  lastPaidAt?: string;
   notes?: string;
 }
 
@@ -86,6 +92,9 @@ export interface DeliveryOrder {
   status: DeliveryStatus;
   courier?: string;
   date: string; // YYYY-MM-DD
+  /** المحصّل فعلياً (دفع جزئي) — غيابه في بيانات قديمة: المسلَّم محصّل كاملاً */
+  paidAmount?: number;
+  lastPaidAt?: string;
   notes?: string;
 }
 
@@ -141,6 +150,8 @@ export interface ReturnDocument {
   id: string;
   number: string; // RET-000001
   supplierName: string;
+  /** معرّف الشركة الثابت إن اختيرت من الكيانات */
+  supplierId?: string;
   date: string; // YYYY-MM-DD
   kind: ReturnDocKind;
   status: ReturnDocStatus;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   HeartPulse,
   Users,
@@ -29,18 +29,28 @@ import type {
 } from '../types/pharmacyCare';
 import {
   READING_UNITS,
+  activePatients,
+  applyClaimPayment,
+  applyDeliveryPayment,
+  backupCareBeforeImport,
   canRedeem,
+  deleteInsurer,
+  deleteOrArchivePatient,
+  deliveryPaid,
+  deliveryTotal,
+  earnPointsTxn,
+  isValidDateISO,
+  jerusalemToday,
+  loadCareDataResult,
   claimSummary,
   claimsToCsv,
   deliveryTotals,
   dueRefills,
-  loadCareData,
   loyaltyBalance,
   markRefillDispensed,
   nextDocNumber,
   nextRefillDue,
-  normalizeCareData,
-  pointsForAmount,
+  validateCareData,
   pointsValue,
   refillReminderText,
   refillStatus,
@@ -64,7 +74,7 @@ interface PharmacyCareViewProps {
 
 type CareTab = 'patients' | 'loyalty' | 'insurance' | 'delivery' | 'health' | 'returns' | 'labels';
 
-const todayStr = () => new Date().toISOString().slice(0, 10);
+const todayStr = () => jerusalemToday(); // توقيت القدس — لا إزاحة يوم قرب منتصف الليل
 const inputCls =
   'w-full p-2 text-xs rounded-xl border border-slate-200 bg-white shadow-sm focus:outline-none focus:ring-2 focus:ring-cyan-500 font-semibold';
 const labelCls = 'text-[11px] font-bold text-slate-500 block mb-1';
@@ -123,21 +133,52 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
   medicines,
   entities,
   settings,
+  currentRole,
 }) => {
-  const [data, setData] = useState<PharmacyCareData>(() => loadCareData());
+  const isAdmin = currentRole === 'admin' || currentRole === 'super_admin';
+  const [initialLoad] = useState(() => loadCareDataResult());
+  const [data, setDataState] = useState<PharmacyCareData>(initialLoad.data);
+  const [loadError, setLoadError] = useState(initialLoad.status === 'corrupt' ? initialLoad.error || '' : '');
+  const [saveError, setSaveError] = useState('');
   const [tab, setTab] = useState<CareTab>('patients');
   const [msg, setMsg] = useState('');
   const [search, setSearch] = useState('');
   const today = todayStr();
   const currency = settings.currency;
 
-  useEffect(() => {
-    saveCareData(data);
-  }, [data]);
-
   const flash = (text: string) => {
     setMsg(text);
     setTimeout(() => setMsg(''), 3500);
+  };
+
+  /**
+   * كل تغيير يُحفظ أولاً: إن فشل الحفظ لا يتغير العرض ولا تظهر رسالة نجاح.
+   * ولا حفظ عند الفتح أبداً، فلا تُمحى بيانات تالفة ببيانات فارغة.
+   */
+  const setData = (
+    updater: (prev: PharmacyCareData) => PharmacyCareData,
+    successMsg?: string
+  ): boolean => {
+    const next = updater(data);
+    const res = saveCareData(next);
+    if (!res.ok) {
+      setSaveError(res.error);
+      flash(res.error);
+      return false;
+    }
+    setSaveError('');
+    setLoadError('');
+    setDataState(next);
+    if (successMsg) flash(successMsg);
+    return true;
+  };
+
+  const confirmAdmin = (action: string): boolean => {
+    if (!isAdmin) {
+      flash(`«${action}» للمدير فقط — سجّل الدخول بصلاحية مدير`);
+      return false;
+    }
+    return true;
   };
 
   const patientName = (id?: string) => data.patients.find(p => p.id === id)?.name || '';
@@ -176,6 +217,10 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
   const [lPatientId, setLPatientId] = useState('');
   const [lAmount, setLAmount] = useState('');
   const [lRedeem, setLRedeem] = useState('');
+  const [lInvoiceRef, setLInvoiceRef] = useState('');
+  const [claimPay, setClaimPay] = useState<Record<string, string>>({});
+  const [deliveryPay, setDeliveryPay] = useState<Record<string, string>>({});
+  const [pendingImport, setPendingImport] = useState<{ data: PharmacyCareData; counts: Record<string, number> } | null>(null);
 
   const [insName, setInsName] = useState('');
   const [insCoverage, setInsCoverage] = useState('80');
@@ -184,6 +229,7 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
   const [cInvoiceRef, setCInvoiceRef] = useState('');
   const [cTotal, setCTotal] = useState('');
 
+  const [dPatientId, setDPatientId] = useState('');
   const [dName, setDName] = useState('');
   const [dPhone, setDPhone] = useState('');
   const [dAddress, setDAddress] = useState('');
@@ -193,7 +239,6 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
   const [dCourier, setDCourier] = useState('');
 
   const [hPatientId, setHPatientId] = useState('');
-  const [hName, setHName] = useState('');
   const [hType, setHType] = useState<ReadingType>('blood_pressure');
   const [hValue, setHValue] = useState('');
   const [hSecondary, setHSecondary] = useState('');
@@ -204,6 +249,7 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
   const [sNext, setSNext] = useState('');
 
   const [retSupplier, setRetSupplier] = useState('');
+  const [retSupplierId, setRetSupplierId] = useState('');
   const [retKind, setRetKind] = useState<'return' | 'exchange'>('return');
   const [retMedicine, setRetMedicine] = useState('');
   const [retBatch, setRetBatch] = useState('');
@@ -219,9 +265,12 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
   const suppliers = entities.filter(e => e.type === 'company' || e.type === 'supplier');
 
   /* ---------- أفعال ---------- */
+  const firstPatientId = () => activePatients(data)[0]?.id || '';
+  const strictNum = (v: string): number => (v.trim() === '' ? NaN : Number(v));
+
   const addPatient = () => {
     if (!pName.trim()) return flash('أدخل اسم المريض');
-    setData(prev => ({
+    const ok = setData(prev => ({
       ...prev,
       patients: [
         {
@@ -237,234 +286,256 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
         ...prev.patients,
       ],
     }));
+    if (!ok) return;
     setPName(''); setPPhone(''); setPAddress(''); setPAllergy(''); setPMember('');
-    flash('تمت إضافة ملف المريض');
+    flash('تمت إضافة ملف المريض وحفظه');
   };
 
   const addRefill = () => {
-    const patientId = rPatientId || data.patients[0]?.id || '';
+    const patientId = rPatientId || firstPatientId();
     if (!patientId) return flash('أضف مريضاً أولاً');
     if (!rMedicine.trim()) return flash('أدخل اسم الدواء');
-    const cycle = Math.max(1, parseInt(rCycle, 10) || 30);
-    setData(prev => ({
+    const cycle = strictNum(rCycle);
+    const qty = strictNum(rQty);
+    if (!Number.isInteger(cycle) || cycle < 1) return flash('دورة إعادة الصرف أيام صحيحة أكبر من صفر');
+    if (!Number.isFinite(qty) || qty <= 0) return flash('أدخل كمية صحيحة أكبر من صفر');
+    if (!isValidDateISO(rLast)) return flash('أدخل تاريخ آخر صرف صحيحاً');
+    const ok = setData(prev => ({
       ...prev,
       refills: [
         {
-          id: uid('ref'),
-          patientId,
-          medicineName: rMedicine.trim(),
-          quantity: Math.max(1, parseInt(rQty, 10) || 1),
-          cycleDays: cycle,
-          lastDispensedAt: rLast,
-          nextDueAt: nextRefillDue(rLast, cycle),
-          active: true,
+          id: uid('ref'), patientId, medicineName: rMedicine.trim(), quantity: qty,
+          cycleDays: cycle, lastDispensedAt: rLast, nextDueAt: nextRefillDue(rLast, cycle), active: true,
         },
         ...prev.refills,
       ],
     }));
+    if (!ok) return;
     setRMedicine('');
-    flash('تمت إضافة الوصفة المتكررة');
+    flash('تمت إضافة الوصفة المتكررة وحفظها');
   };
 
   const earnPoints = () => {
-    const patientId = lPatientId || data.patients[0]?.id || '';
-    const amount = parseFloat(lAmount);
-    if (!patientId) return flash('أضف مريضاً أولاً');
-    const points = pointsForAmount(amount, data.settings.pointsPerCurrency);
-    if (points <= 0) return flash('أدخل مبلغ شراء صحيحاً');
-    setData(prev => ({
+    const patientId = lPatientId || firstPatientId();
+    const res = earnPointsTxn(data.loyaltyTxns, patientId, strictNum(lAmount), lInvoiceRef, data.settings.pointsPerCurrency, today);
+    if (!res.ok) return flash(res.error);
+    const ok = setData(prev => ({
       ...prev,
-      loyaltyTxns: [
-        { id: uid('loy'), patientId, date: today, points, reason: 'كسب من شراء', amount },
-        ...prev.loyaltyTxns,
-      ],
+      loyaltyTxns: [{ id: uid('loy'), ...res.txn }, ...prev.loyaltyTxns],
     }));
-    setLAmount('');
-    flash(`تمت إضافة ${points} نقطة`);
+    if (!ok) return;
+    setLAmount(''); setLInvoiceRef('');
+    flash(`تمت إضافة ${res.txn.points} نقطة وحفظها (مرجع: ${res.txn.invoiceRef})`);
   };
 
   const redeemPoints = () => {
-    const patientId = lPatientId || data.patients[0]?.id || '';
-    const points = parseInt(lRedeem, 10);
+    const patientId = lPatientId || firstPatientId();
+    const points = strictNum(lRedeem);
     if (!patientId) return flash('أضف مريضاً أولاً');
     if (!canRedeem(loyaltyBalance(data.loyaltyTxns, patientId), points)) {
-      return flash('النقاط المطلوبة أكبر من الرصيد أو غير صالحة');
+      return flash('النقاط المطلوبة أكبر من الرصيد أو ليست عدداً صحيحاً موجباً');
     }
-    setData(prev => ({
+    const ok = setData(prev => ({
       ...prev,
       loyaltyTxns: [
         { id: uid('loy'), patientId, date: today, points: -points, reason: 'استبدال نقاط' },
         ...prev.loyaltyTxns,
       ],
     }));
+    if (!ok) return;
     setLRedeem('');
-    flash(`تم استبدال ${points} نقطة بقيمة ${pointsValue(points, data.settings.pointValue)} ${currency}`);
+    flash(`تم استبدال ${points} نقطة بقيمة ${pointsValue(points, data.settings.pointValue)} ${currency} وحُفظ`);
   };
 
   const addInsurer = () => {
     if (!insName.trim()) return flash('أدخل اسم شركة التأمين');
-    const coverage = Math.min(100, Math.max(0, parseFloat(insCoverage) || 0));
-    setData(prev => ({
+    const coverage = strictNum(insCoverage);
+    if (!Number.isFinite(coverage) || coverage < 0 || coverage > 100) return flash('نسبة التغطية بين 0 و100');
+    const ok = setData(prev => ({
       ...prev,
       insurers: [{ id: uid('ins'), name: insName.trim(), coveragePercent: coverage }, ...prev.insurers],
     }));
+    if (!ok) return;
     setInsName('');
-    flash('تمت إضافة شركة التأمين');
+    flash('تمت إضافة شركة التأمين وحفظها');
   };
 
   const addClaim = () => {
     const insurer = data.insurers.find(i => i.id === (cInsurerId || data.insurers[0]?.id));
-    const patient = data.patients.find(p => p.id === (cPatientId || data.patients[0]?.id));
-    const total = parseFloat(cTotal);
+    const patient = activePatients(data).find(p => p.id === (cPatientId || firstPatientId()));
+    const total = strictNum(cTotal);
     if (!insurer) return flash('أضف شركة تأمين أولاً');
     if (!patient) return flash('أضف مريضاً أولاً');
-    if (!Number.isFinite(total) || total <= 0) return flash('أدخل قيمة الفاتورة');
+    if (!Number.isFinite(total) || total <= 0) return flash('أدخل قيمة فاتورة صحيحة أكبر من صفر');
     const split = splitInsurance(total, insurer.coveragePercent);
-    setData(prev => ({
+    const ok = setData(prev => ({
       ...prev,
       claims: [
         {
           id: uid('clm'),
           number: nextDocNumber('CLM', prev.claims.map(c => c.number)),
-          patientId: patient.id,
-          patientName: patient.name,
-          insurerId: insurer.id,
-          insurerName: insurer.name,
+          patientId: patient.id, patientName: patient.name,
+          insurerId: insurer.id, insurerName: insurer.name,
           invoiceRef: cInvoiceRef.trim() || undefined,
-          date: today,
-          total,
-          insurerShare: split.insurerShare,
-          patientShare: split.patientShare,
-          status: 'draft' as ClaimStatus,
+          date: today, total: Math.round(total * 100) / 100,
+          insurerShare: split.insurerShare, patientShare: split.patientShare,
+          status: 'draft' as ClaimStatus, paidAmount: 0,
         },
         ...prev.claims,
       ],
     }));
+    if (!ok) return;
     setCTotal(''); setCInvoiceRef('');
-    flash(`تم إنشاء مطالبة: التأمين ${split.insurerShare} والمريض ${split.patientShare} ${currency}`);
+    flash(`تم إنشاء مطالبة وحفظها: التأمين ${split.insurerShare} والمريض ${split.patientShare} ${currency}`);
   };
 
-  const setClaimStatus = (id: string, status: ClaimStatus) =>
+  const setClaimStatus = (id: string, status: ClaimStatus) => {
+    if (status === 'paid') {
+      return flash('«مدفوعة» تُسجَّل بدفعة فعلية من خانة «دفعة من الشركة» حتى يكتمل المبلغ — لا تُعلَّم شكلياً');
+    }
     setData(prev => ({
       ...prev,
       claims: prev.claims.map(c =>
         c.id === id
-          ? {
-              ...c,
-              status,
-              submittedAt: status === 'submitted' ? today : c.submittedAt,
-              paidAmount: status === 'paid' ? c.insurerShare : c.paidAmount,
-            }
+          ? { ...c, status, submittedAt: status === 'submitted' ? today : c.submittedAt }
           : c
       ),
-    }));
+    }), 'حُفظت حالة المطالبة');
+  };
+
+  const payClaim = (id: string) => {
+    const claim = data.claims.find(c => c.id === id);
+    if (!claim) return;
+    const res = applyClaimPayment(claim, strictNum(claimPay[id] || ''), today);
+    if (!res.ok) return flash(res.error);
+    const ok = setData(prev => ({ ...prev, claims: prev.claims.map(c => (c.id === id ? res.value : c)) }));
+    if (!ok) return;
+    setClaimPay(prev => ({ ...prev, [id]: '' }));
+    flash(`سُجّلت دفعة وحُفظت — المدفوع الآن ${res.value.paidAmount} من ${claim.insurerShare} ${currency}${res.value.status === 'paid' ? ' (اكتملت المطالبة)' : ''}`);
+  };
 
   const addDelivery = () => {
-    if (!dName.trim() || !dAddress.trim()) return flash('أدخل اسم الزبون والعنوان');
-    setData(prev => ({
+    const patient = activePatients(data).find(p => p.id === dPatientId);
+    const name = patient?.name || dName.trim();
+    const amount = strictNum(dAmount);
+    const fee = dFee.trim() === '' ? 0 : strictNum(dFee);
+    if (!name || !dAddress.trim()) return flash('أدخل اسم الزبون (أو اختر مريضاً) والعنوان');
+    if (!Number.isFinite(amount) || amount < 0 || !Number.isFinite(fee) || fee < 0 || amount + fee <= 0) {
+      return flash('أدخل قيمة ورسم توصيل صحيحين (لا سالب ولا NaN) وإجمالياً أكبر من صفر');
+    }
+    const ok = setData(prev => ({
       ...prev,
       deliveries: [
         {
           id: uid('dlv'),
           number: nextDocNumber('DLV', prev.deliveries.map(o => o.number)),
-          customerName: dName.trim(),
-          phone: dPhone.trim() || undefined,
-          address: dAddress.trim(),
-          itemsText: dItems.trim(),
-          amount: Math.max(0, parseFloat(dAmount) || 0),
-          deliveryFee: Math.max(0, parseFloat(dFee) || 0),
+          patientId: patient?.id, customerName: name,
+          phone: dPhone.trim() || patient?.phone || undefined,
+          address: dAddress.trim(), itemsText: dItems.trim(),
+          amount, deliveryFee: fee, paidAmount: 0,
           status: 'new' as DeliveryStatus,
-          courier: dCourier.trim() || undefined,
-          date: today,
+          courier: dCourier.trim() || undefined, date: today,
         },
         ...prev.deliveries,
       ],
     }));
+    if (!ok) return;
     setDName(''); setDPhone(''); setDAddress(''); setDItems(''); setDAmount('');
-    flash('تمت إضافة طلب التوصيل');
+    flash('تمت إضافة طلب التوصيل وحفظه');
+  };
+
+  const payDelivery = (id: string) => {
+    const order = data.deliveries.find(o => o.id === id);
+    if (!order) return;
+    const res = applyDeliveryPayment(order, strictNum(deliveryPay[id] || ''), today);
+    if (!res.ok) return flash(res.error);
+    const ok = setData(prev => ({ ...prev, deliveries: prev.deliveries.map(o => (o.id === id ? res.value : o)) }));
+    if (!ok) return;
+    setDeliveryPay(prev => ({ ...prev, [id]: '' }));
+    flash(`سُجّلت دفعة توصيل وحُفظت — المحصّل الآن ${res.value.paidAmount} من ${deliveryTotal(order)} ${currency}`);
   };
 
   const addReading = () => {
-    const name = hName.trim() || patientName(hPatientId || data.patients[0]?.id);
-    const value = parseFloat(hValue);
-    const secondary = hSecondary ? parseFloat(hSecondary) : undefined;
-    if (!name) return flash('أدخل اسم المريض');
+    const patient = activePatients(data).find(p => p.id === (hPatientId || firstPatientId()));
+    if (!patient) return flash('أضف ملف مريض واختره — القياس يُربط بمعرّف المريض لا بالاسم الحر');
+    const value = strictNum(hValue);
+    const secondary = hSecondary ? strictNum(hSecondary) : undefined;
     const err = validateReading(hType, value, secondary);
     if (err) return flash(err);
-    setData(prev => ({
+    const ok = setData(prev => ({
       ...prev,
       readings: [
         {
-          id: uid('rdg'),
-          patientId: hPatientId || undefined,
-          patientName: name,
-          type: hType,
-          value,
+          id: uid('rdg'), patientId: patient.id, patientName: patient.name,
+          type: hType, value,
           secondaryValue: hType === 'blood_pressure' ? secondary : undefined,
-          unit: READING_UNITS[hType],
-          date: today,
+          unit: READING_UNITS[hType], date: today,
         },
         ...prev.readings,
       ],
     }));
+    if (!ok) return;
     setHValue(''); setHSecondary('');
-    flash('تم تسجيل القياس (تسجيل فقط دون تفسير طبي)');
+    flash('تم تسجيل القياس وحفظه (تسجيل فقط دون تفسير طبي)');
   };
 
   const addService = () => {
-    const name = hName.trim() || patientName(hPatientId || data.patients[0]?.id);
-    if (!name) return flash('أدخل اسم المريض');
+    const patient = activePatients(data).find(p => p.id === (hPatientId || firstPatientId()));
+    if (!patient) return flash('أضف ملف مريض واختره — الخدمة تُربط بمعرّف المريض لا بالاسم الحر');
     if (!sTitle.trim()) return flash('أدخل وصف الخدمة/اللقاح');
-    setData(prev => ({
+    const fee = sFee.trim() === '' ? 0 : strictNum(sFee);
+    if (!Number.isFinite(fee) || fee < 0) return flash('أدخل أجراً صحيحاً لا يقل عن صفر');
+    if (sNext && !isValidDateISO(sNext)) return flash('موعد الجرعة التالية غير صحيح');
+    const ok = setData(prev => ({
       ...prev,
       services: [
         {
-          id: uid('srv'),
-          patientId: hPatientId || undefined,
-          patientName: name,
-          kind: sKind,
-          title: sTitle.trim(),
+          id: uid('srv'), patientId: patient.id, patientName: patient.name,
+          kind: sKind, title: sTitle.trim(),
           batchNumber: sBatch.trim() || undefined,
-          fee: Math.max(0, parseFloat(sFee) || 0),
-          date: today,
-          nextDueAt: sNext || undefined,
+          fee, date: today, nextDueAt: sNext || undefined,
         },
         ...prev.services,
       ],
     }));
+    if (!ok) return;
     setSTitle(''); setSBatch(''); setSNext('');
-    flash('تم تسجيل الخدمة');
+    flash('تم تسجيل الخدمة وحفظها');
   };
 
   const addReturnDoc = () => {
-    if (!retSupplier.trim()) return flash('أدخل اسم الشركة');
+    const supplier = suppliers.find(su => su.id === retSupplierId);
+    const supplierName = supplier?.name || retSupplier.trim();
+    if (!supplierName) return flash('اختر الشركة أو أدخل اسمها');
     if (!retMedicine.trim()) return flash('أدخل اسم الدواء');
-    setData(prev => ({
+    const qty = strictNum(retQty);
+    const cost = strictNum(retCost);
+    if (!Number.isFinite(qty) || qty <= 0) return flash('أدخل كمية صحيحة أكبر من صفر');
+    if (!Number.isFinite(cost) || cost < 0) return flash('أدخل تكلفة صحيحة لا تقل عن صفر');
+    if (retExpiry && !isValidDateISO(retExpiry)) return flash('تاريخ الانتهاء غير صحيح');
+    const ok = setData(prev => ({
       ...prev,
       returnDocs: [
         {
           id: uid('ret'),
           number: nextDocNumber('RET', prev.returnDocs.map(d => d.number)),
-          supplierName: retSupplier.trim(),
-          date: today,
-          kind: retKind,
-          status: 'draft' as ReturnDocStatus,
+          supplierId: supplier?.id, supplierName,
+          date: today, kind: retKind, status: 'draft' as ReturnDocStatus,
           lines: [
             {
               medicineName: retMedicine.trim(),
               batchNumber: retBatch.trim() || undefined,
               expiryDate: retExpiry || undefined,
-              quantity: Math.max(1, parseInt(retQty, 10) || 1),
-              unitCost: Math.max(0, parseFloat(retCost) || 0),
-              reason: retReason,
+              quantity: qty, unitCost: cost, reason: retReason,
             },
           ],
         },
         ...prev.returnDocs,
       ],
     }));
+    if (!ok) return;
     setRetMedicine(''); setRetBatch(''); setRetCost('');
-    flash('تم إنشاء مستند الإرجاع/التبادل (توثيق فقط — خصم المخزون من شاشة المخزون)');
+    flash('تم إنشاء مستند الإرجاع/التبادل وحفظه (توثيق فقط — خصم المخزون من شاشة المخزون)');
   };
 
   const printLabels = () => {
@@ -487,23 +558,84 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
     w.document.close();
   };
 
+  /* تصدير/استيراد/حذف حساس: مدير فقط، بتحذير وتأكيد ومعاينة */
+  const exportCare = () => {
+    if (!confirmAdmin('تصدير بيانات المرضى')) return;
+    const warn =
+      'تحذير: هذا الملف JSON صريح غير مشفّر ويحتوي بيانات مرضى حساسة (أسماء، هواتف، عناوين، قياسات، مطالبات). ' +
+      'احفظه في مكان آمن ولا ترسله إلا لجهة موثوقة. للنسخ الاحتياطي اليومي استخدم النسخة المشفّرة العامة. متابعة التصدير؟';
+    if (!window.confirm(warn)) return;
+    downloadText('pharmacy-care-SENSITIVE.json', JSON.stringify(data, null, 2), 'application/json');
+    flash('تم تصدير الملف الحساس — احفظه بأمان');
+  };
+
+  const exportClaimsCsv = () => {
+    if (!confirmAdmin('تصدير مطالبات التأمين')) return;
+    if (!window.confirm('ملف CSV يحتوي أسماء مرضى ومبالغ مطالبات (بيانات حساسة غير مشفّرة). متابعة؟')) return;
+    downloadText('insurance-claims.csv', claimsToCsv(data.claims), 'text/csv;charset=utf-8');
+  };
+
   const importCare = (file: File) => {
+    if (!confirmAdmin('استيراد بيانات المرضى')) return;
     file
       .text()
       .then(text => {
-        setData(normalizeCareData(JSON.parse(text)));
-        flash('تم استيراد بيانات خدمات الصيدلية');
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          return flash('ملف الاستيراد ليس JSON صالحاً — لم يتغير شيء');
+        }
+        const v = validateCareData(parsed);
+        if (!v.ok || !v.data || !v.counts) {
+          return flash(`رُفض الاستيراد ولم يتغير شيء: ${v.errors[0] || 'بيانات غير صالحة'}`);
+        }
+        setPendingImport({ data: v.data, counts: v.counts });
       })
-      .catch(() => flash('ملف الاستيراد غير صالح'));
+      .catch(() => flash('تعذّرت قراءة ملف الاستيراد — لم يتغير شيء'));
   };
 
-  const filteredPatients = data.patients.filter(
+  const confirmImport = () => {
+    if (!pendingImport) return;
+    const backup = backupCareBeforeImport(data);
+    if (!backup.ok) return flash(backup.error);
+    const ok = setData(() => pendingImport.data);
+    if (!ok) return;
+    setPendingImport(null);
+    flash('تم الاستيراد والحفظ. البيانات السابقة محفوظة في نسخة «قبل الاستيراد» على هذا الجهاز');
+  };
+
+  const removePatient = (patientId: string, name: string) => {
+    if (!confirmAdmin('حذف/أرشفة ملف مريض')) return;
+    const { data: next, archived } = deleteOrArchivePatient(data, patientId, today);
+    const msg = archived
+      ? `للمريض «${name}» سجلات مرتبطة، فسيُؤرشف بدل الحذف (تبقى سجلاته مرتبطة به وتُوقف وصفاته). متابعة؟`
+      : `حذف ملف «${name}» نهائياً؟ لا سجلات مرتبطة به.`;
+    if (!window.confirm(msg)) return;
+    if (setData(() => next)) flash(archived ? 'أُرشف ملف المريض وحُفظ' : 'حُذف ملف المريض وحُفظ');
+  };
+
+  const removeRecord = (label: string, updater: (prev: PharmacyCareData) => PharmacyCareData) => {
+    if (!confirmAdmin(`حذف ${label}`)) return;
+    if (!window.confirm(`حذف ${label} نهائياً؟ لا يمكن التراجع إلا من نسخة احتياطية.`)) return;
+    if (setData(updater)) flash(`حُذف ${label} وحُفظ`);
+  };
+
+  const removeInsurer = (insurerId: string, name: string) => {
+    if (!confirmAdmin('حذف شركة تأمين')) return;
+    const res = deleteInsurer(data, insurerId);
+    if (!res.ok) return flash(res.error);
+    if (!window.confirm(`حذف شركة «${name}»؟`)) return;
+    if (setData(() => res.value)) flash('حُذفت شركة التأمين وحُفظ');
+  };
+
+  const filteredPatients = activePatients(data).filter(
     p => !search || p.name.includes(search) || (p.phone || '').includes(search)
   );
 
   const patientOptions = (
     <>
-      {data.patients.map(p => (
+      {activePatients(data).map(p => (
         <option key={p.id} value={p.id}>
           {p.name}
         </option>
@@ -524,28 +656,50 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
             إرجاع/تبادل — تعمل دون إنترنت وتُحفظ على هذا الجهاز.
           </p>
         </div>
-        <div className="flex gap-2">
-          <button
-            className={ghostBtnCls}
-            onClick={() => downloadText('pharmacy-care.json', JSON.stringify(data, null, 2), 'application/json')}
-          >
-            <Download className="w-3.5 h-3.5" /> تصدير هذه البيانات
-          </button>
-          <label className={`${ghostBtnCls} cursor-pointer`}>
-            <Upload className="w-3.5 h-3.5" /> استيراد
-            <input
-              type="file"
-              accept="application/json"
-              className="hidden"
-              onChange={e => e.target.files?.[0] && importCare(e.target.files[0])}
-            />
-          </label>
-        </div>
+        {isAdmin ? (
+          <div className="flex gap-2">
+            <button className={ghostBtnCls} onClick={exportCare}>
+              <Download className="w-3.5 h-3.5" /> تصدير حساس (مدير)
+            </button>
+            <label className={`${ghostBtnCls} cursor-pointer`}>
+              <Upload className="w-3.5 h-3.5" /> استيراد (مدير)
+              <input
+                type="file"
+                accept="application/json"
+                className="hidden"
+                onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) importCare(f); }}
+              />
+            </label>
+          </div>
+        ) : (
+          <p className="text-[11px] text-slate-500 font-bold">التصدير/الاستيراد/الحذف للمدير فقط</p>
+        )}
       </div>
 
       {msg && (
         <div className="p-3 rounded-2xl bg-cyan-50 border border-cyan-200 text-cyan-900 text-xs font-bold">
           {msg}
+        </div>
+      )}
+      {(loadError || saveError) && (
+        <div className="p-3 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 text-xs font-bold">
+          {loadError || saveError}
+        </div>
+      )}
+      {pendingImport && (
+        <div className="p-4 rounded-3xl bg-amber-50 border border-amber-300 text-xs space-y-2">
+          <p className="font-black text-amber-900">معاينة الاستيراد — لم يتغير شيء بعد</p>
+          <p>
+            الملف صالح وسيستبدل البيانات الحالية بـ: مرضى {pendingImport.counts.patients}، وصفات {pendingImport.counts.refills}،
+            حركات نقاط {pendingImport.counts.loyaltyTxns}، مطالبات {pendingImport.counts.claims}، توصيل {pendingImport.counts.deliveries}،
+            قياسات {pendingImport.counts.readings}، خدمات {pendingImport.counts.services}، مستندات إرجاع {pendingImport.counts.returnDocs}.
+            الحالية: مرضى {data.patients.length}، مطالبات {data.claims.length}، توصيل {data.deliveries.length}.
+            قبل الاستبدال تُحفظ نسخة من الحالية على هذا الجهاز.
+          </p>
+          <div className="flex gap-2">
+            <button className={btnCls} onClick={confirmImport}>تأكيد الاستبدال</button>
+            <button className={ghostBtnCls} onClick={() => setPendingImport(null)}>إلغاء</button>
+          </div>
         </div>
       )}
 
@@ -681,19 +835,15 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
                     <span className="font-black text-sm">{patient.name}</span>
                     {balance !== 0 && <span className="text-[11px] px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 font-bold">{balance} نقطة</span>}
                     <span className="flex-1" />
+                    {isAdmin && (
                     <button
                       className="text-rose-600"
-                      title="حذف الملف"
-                      onClick={() =>
-                        setData(prev => ({
-                          ...prev,
-                          patients: prev.patients.filter(p => p.id !== patient.id),
-                          refills: prev.refills.filter(r => r.patientId !== patient.id),
-                        }))
-                      }
+                      title="حذف/أرشفة الملف (مدير)"
+                      onClick={() => removePatient(patient.id, patient.name)}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
+                    )}
                   </div>
                   <div className="text-[11px] text-slate-500 space-y-0.5">
                     {patient.phone && <div>الهاتف: {patient.phone}</div>}
@@ -730,26 +880,26 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
       {tab === 'loyalty' && (
         <div className="space-y-4">
           <div className={cardCls}>
-            <h3 className="font-black text-sm">إعدادات الولاء</h3>
+            <h3 className="font-black text-sm">إعدادات الولاء{isAdmin ? '' : ' (تعديلها للمدير فقط)'}</h3>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
               <div>
                 <span className={labelCls}>نقاط مقابل كل 1 {currency}</span>
-                <input className={inputCls} type="number" min="0" step="0.1" value={data.settings.pointsPerCurrency}
+                <input className={inputCls} type="number" min="0" step="0.1" value={data.settings.pointsPerCurrency} disabled={!isAdmin}
                   onChange={e => setData(prev => ({ ...prev, settings: { ...prev.settings, pointsPerCurrency: Math.max(0, parseFloat(e.target.value) || 0) } }))} />
               </div>
               <div>
                 <span className={labelCls}>قيمة النقطة ({currency})</span>
-                <input className={inputCls} type="number" min="0" step="0.001" value={data.settings.pointValue}
+                <input className={inputCls} type="number" min="0" step="0.001" value={data.settings.pointValue} disabled={!isAdmin}
                   onChange={e => setData(prev => ({ ...prev, settings: { ...prev.settings, pointValue: Math.max(0, parseFloat(e.target.value) || 0) } }))} />
               </div>
               <div>
                 <span className={labelCls}>تنبيه إعادة الصرف قبل (أيام)</span>
-                <input className={inputCls} type="number" min="0" value={data.settings.refillLeadDays}
+                <input className={inputCls} type="number" min="0" value={data.settings.refillLeadDays} disabled={!isAdmin}
                   onChange={e => setData(prev => ({ ...prev, settings: { ...prev.settings, refillLeadDays: Math.max(0, parseInt(e.target.value, 10) || 0) } }))} />
               </div>
               <div>
                 <span className={labelCls}>رمز دولة واتساب</span>
-                <input className={inputCls} value={data.settings.whatsappCountryCode}
+                <input className={inputCls} value={data.settings.whatsappCountryCode} disabled={!isAdmin}
                   onChange={e => setData(prev => ({ ...prev, settings: { ...prev.settings, whatsappCountryCode: e.target.value.replace(/\D/g, '') } }))} />
               </div>
             </div>
@@ -759,10 +909,11 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2 items-end">
               <div><span className={labelCls}>المريض</span><select className={inputCls} value={lPatientId} onChange={e => setLPatientId(e.target.value)}>{patientOptions}</select></div>
               <div><span className={labelCls}>مبلغ الشراء ({currency})</span><input className={inputCls} type="number" min="0" value={lAmount} onChange={e => setLAmount(e.target.value)} /></div>
+              <div><span className={labelCls}>مرجع الفاتورة/العملية *</span><input className={inputCls} value={lInvoiceRef} onChange={e => setLInvoiceRef(e.target.value)} placeholder="INV-..." /></div>
               <button className={btnCls} onClick={earnPoints}><Plus className="w-4 h-4" /> إضافة نقاط الشراء</button>
               <div className="text-xs font-bold text-slate-600">
-                الرصيد: {loyaltyBalance(data.loyaltyTxns, lPatientId || data.patients[0]?.id || '')} نقطة
-                ({pointsValue(loyaltyBalance(data.loyaltyTxns, lPatientId || data.patients[0]?.id || ''), data.settings.pointValue)} {currency})
+                الرصيد: {loyaltyBalance(data.loyaltyTxns, lPatientId || activePatients(data)[0]?.id || '')} نقطة
+                ({pointsValue(loyaltyBalance(data.loyaltyTxns, lPatientId || activePatients(data)[0]?.id || ''), data.settings.pointValue)} {currency})
               </div>
               <div><span className={labelCls}>نقاط للاستبدال</span><input className={inputCls} type="number" min="1" value={lRedeem} onChange={e => setLRedeem(e.target.value)} /></div>
               <button className={btnCls} onClick={redeemPoints}><Gift className="w-4 h-4" /> استبدال</button>
@@ -777,7 +928,7 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
                 <span className={t.points >= 0 ? 'text-emerald-700 font-black' : 'text-rose-700 font-black'}>
                   {t.points >= 0 ? '+' : ''}{t.points}
                 </span>
-                <span className="text-slate-500">{t.reason} — {t.date}</span>
+                <span className="text-slate-500">{t.reason}{t.invoiceRef ? ` (${t.invoiceRef})` : ''} — {t.date}</span>
               </div>
             ))}
             {!data.loyaltyTxns.length && <p className="text-xs text-slate-500">لا حركات بعد.</p>}
@@ -796,7 +947,7 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
               </div>
               <button className={btnCls} onClick={addInsurer}><Plus className="w-4 h-4" /> إضافة شركة</button>
               {data.insurers.map(i => (
-                <div key={i.id} className="text-xs flex gap-2"><span className="font-bold">{i.name}</span><span className="text-slate-500">تغطية {i.coveragePercent}% — المريض يدفع {100 - i.coveragePercent}%</span></div>
+                <div key={i.id} className="text-xs flex gap-2 items-center"><span className="font-bold">{i.name}</span><span className="text-slate-500">تغطية {i.coveragePercent}% — المريض يدفع {100 - i.coveragePercent}%</span><span className="flex-1" />{isAdmin && <button className="text-rose-600" title="حذف الشركة (مدير)" onClick={() => removeInsurer(i.id, i.name)}><Trash2 className="w-3.5 h-3.5" /></button>}</div>
               ))}
             </div>
             <div className={cardCls}>
@@ -822,7 +973,7 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
                 مستحق غير مدفوع: {claimsSum.outstanding} {currency} — مدفوع: {claimsSum.paidTotal} — مرفوضة: {claimsSum.rejectedCount} — مسودات: {claimsSum.draftCount}
               </span>
               <span className="flex-1" />
-              <button className={ghostBtnCls} onClick={() => downloadText('insurance-claims.csv', claimsToCsv(data.claims), 'text/csv;charset=utf-8')}>
+              <button className={ghostBtnCls} onClick={exportClaimsCsv}>
                 <Download className="w-3.5 h-3.5" /> تصدير CSV
               </button>
             </div>
@@ -831,8 +982,11 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
                 <span className="font-mono font-bold">{c.number}</span>
                 <span className="font-bold">{c.patientName}</span>
                 <span className="text-slate-500">{c.insurerName} — {c.date}{c.invoiceRef ? ` — ${c.invoiceRef}` : ''}</span>
-                <span>الإجمالي {c.total} | التأمين {c.insurerShare} | المريض {c.patientShare} {currency}</span>
+                <span>الإجمالي {c.total} | التأمين {c.insurerShare} | المريض {c.patientShare} | مدفوع {c.paidAmount ?? (c.status === 'paid' ? c.insurerShare : 0)} | متبقٍ {Math.max(0, Math.round((c.insurerShare - (c.paidAmount ?? (c.status === 'paid' ? c.insurerShare : 0))) * 100) / 100)} {currency}</span>
                 <span className="flex-1" />
+                <input className="w-24 p-1.5 text-[11px] rounded-lg border border-slate-200 bg-white font-bold" type="number" min="0" step="0.01" placeholder="دفعة من الشركة" value={claimPay[c.id] || ''} onChange={e => setClaimPay(prev => ({ ...prev, [c.id]: e.target.value }))} />
+                <button className={ghostBtnCls} onClick={() => payClaim(c.id)}>تسجيل دفعة</button>
+                {isAdmin && <button className="text-rose-600" title="حذف المطالبة (مدير)" onClick={() => removeRecord(`المطالبة ${c.number}`, prev => ({ ...prev, claims: prev.claims.filter(x => x.id !== c.id) }))}><Trash2 className="w-3.5 h-3.5" /></button>}
                 <select className="p-1.5 text-[11px] rounded-lg border border-slate-200 bg-white font-bold" value={c.status} onChange={e => setClaimStatus(c.id, e.target.value as ClaimStatus)}>
                   {(Object.keys(CLAIM_LABELS) as ClaimStatus[]).map(s => <option key={s} value={s}>{CLAIM_LABELS[s]}</option>)}
                 </select>
@@ -848,7 +1002,8 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
           <div className={cardCls}>
             <h3 className="font-black text-sm">طلب توصيل جديد</h3>
             <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-              <div><span className={labelCls}>اسم الزبون *</span><input className={inputCls} value={dName} onChange={e => setDName(e.target.value)} /></div>
+              <div><span className={labelCls}>مريض مسجّل (اختياري — يربط الطلب بمعرّفه)</span><select className={inputCls} value={dPatientId} onChange={e => setDPatientId(e.target.value)}><option value="">زبون غير مسجّل</option>{patientOptions}</select></div>
+              <div><span className={labelCls}>اسم الزبون {dPatientId ? '' : '*'}</span><input className={inputCls} value={dName} onChange={e => setDName(e.target.value)} disabled={!!dPatientId} /></div>
               <div><span className={labelCls}>الهاتف</span><input className={inputCls} value={dPhone} onChange={e => setDPhone(e.target.value)} inputMode="tel" /></div>
               <div><span className={labelCls}>العنوان *</span><input className={inputCls} value={dAddress} onChange={e => setDAddress(e.target.value)} /></div>
               <div><span className={labelCls}>الأصناف</span><input className={inputCls} value={dItems} onChange={e => setDItems(e.target.value)} /></div>
@@ -860,7 +1015,7 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
           </div>
           <div className={cardCls}>
             <h3 className="font-black text-sm">
-              الطلبات — مفتوحة: {deliverySum.openCount} | نقد متوقع عند التسليم: {deliverySum.codExpected} {currency} | سُلّم: {deliverySum.deliveredCount} ({deliverySum.deliveredCollected} {currency})
+              الطلبات — مفتوحة: {deliverySum.openCount} | نقد متوقع عند التسليم: {deliverySum.codExpected} {currency} | سُلّم: {deliverySum.deliveredCount} (محصّل {deliverySum.deliveredCollected}، متبقٍ {deliverySum.deliveredOutstanding} {currency})
             </h3>
             {data.deliveries.map(o => {
               const link = o.phone
@@ -871,7 +1026,10 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
                   <span className="font-mono font-bold">{o.number}</span>
                   <span className="font-bold">{o.customerName}</span>
                   <span className="text-slate-500">{o.address}{o.itemsText ? ` — ${o.itemsText}` : ''}</span>
-                  <span className="font-bold">{o.amount + o.deliveryFee} {currency}</span>
+                  <span className="font-bold">{deliveryTotal(o)} {currency} | محصّل {deliveryPaid(o)} | متبقٍ {Math.max(0, Math.round((deliveryTotal(o) - deliveryPaid(o)) * 100) / 100)}</span>
+                  <input className="w-24 p-1.5 text-[11px] rounded-lg border border-slate-200 bg-white font-bold" type="number" min="0" step="0.01" placeholder="دفعة محصّلة" value={deliveryPay[o.id] || ''} onChange={e => setDeliveryPay(prev => ({ ...prev, [o.id]: e.target.value }))} />
+                  <button className={ghostBtnCls} onClick={() => payDelivery(o.id)}>تسجيل تحصيل</button>
+                  {isAdmin && <button className="text-rose-600" title="حذف الطلب (مدير)" onClick={() => removeRecord(`طلب التوصيل ${o.number}`, prev => ({ ...prev, deliveries: prev.deliveries.filter(x => x.id !== o.id) }))}><Trash2 className="w-3.5 h-3.5" /></button>}
                   {o.courier && <span className="text-slate-500">المندوب: {o.courier}</span>}
                   <span className="flex-1" />
                   {link && <a className={ghostBtnCls} href={link} target="_blank" rel="noreferrer"><MessageCircle className="w-3.5 h-3.5" /> واتساب</a>}
@@ -901,8 +1059,7 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
             <div className={cardCls}>
               <h3 className="font-black text-sm">تسجيل قياس صحي</h3>
               <div className="grid grid-cols-2 gap-2">
-                <div><span className={labelCls}>مريض مسجّل (اختياري)</span><select className={inputCls} value={hPatientId} onChange={e => setHPatientId(e.target.value)}><option value="">—</option>{patientOptions}</select></div>
-                <div><span className={labelCls}>أو الاسم مباشرة</span><input className={inputCls} value={hName} onChange={e => setHName(e.target.value)} /></div>
+                <div><span className={labelCls}>المريض المسجّل * (الربط بمعرّفه)</span><select className={inputCls} value={hPatientId} onChange={e => setHPatientId(e.target.value)}>{patientOptions}</select></div>
                 <div>
                   <span className={labelCls}>نوع القياس</span>
                   <select className={inputCls} value={hType} onChange={e => setHType(e.target.value as ReadingType)}>
@@ -952,6 +1109,8 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
                   <span className="font-bold">{r.patientName}</span>
                   <span>{READING_LABELS[r.type]}: {r.value}{r.secondaryValue !== undefined ? `/${r.secondaryValue}` : ''} {r.unit}</span>
                   <span className="text-slate-500">{r.date}</span>
+                  <span className="flex-1" />
+                  {isAdmin && <button className="text-rose-600" title="حذف القياس (مدير)" onClick={() => removeRecord('هذا القياس', prev => ({ ...prev, readings: prev.readings.filter(x => x.id !== r.id) }))}><Trash2 className="w-3.5 h-3.5" /></button>}
                 </div>
               ))}
               {!data.readings.length && <p className="text-xs text-slate-500">لا قياسات بعد.</p>}
@@ -963,6 +1122,8 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
                   <span className="font-bold">{s.patientName}</span>
                   <span>{SERVICE_LABELS[s.kind]}: {s.title}{s.batchNumber ? ` (${s.batchNumber})` : ''}</span>
                   <span className="text-slate-500">{s.date}{s.fee ? ` — ${s.fee} ${currency}` : ''}{s.nextDueAt ? ` — التالي: ${s.nextDueAt}` : ''}</span>
+                  <span className="flex-1" />
+                  {isAdmin && <button className="text-rose-600" title="حذف الخدمة (مدير)" onClick={() => removeRecord('هذه الخدمة', prev => ({ ...prev, services: prev.services.filter(x => x.id !== s.id) }))}><Trash2 className="w-3.5 h-3.5" /></button>}
                 </div>
               ))}
               {!data.services.length && <p className="text-xs text-slate-500">لا خدمات بعد.</p>}
@@ -977,9 +1138,12 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
             <h3 className="font-black text-sm">مستند إرجاع/تبادل جديد مع شركة</h3>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
               <div>
-                <span className={labelCls}>الشركة *</span>
-                <input className={inputCls} value={retSupplier} onChange={e => setRetSupplier(e.target.value)} list="care-suppliers" />
-                <datalist id="care-suppliers">{suppliers.map(s => <option key={s.id} value={s.name} />)}</datalist>
+                <span className={labelCls}>الشركة * (اختيارها يربط بمعرّفها)</span>
+                <select className={inputCls} value={retSupplierId} onChange={e => setRetSupplierId(e.target.value)}>
+                  <option value="">— إدخال يدوي بالأسفل —</option>
+                  {suppliers.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+                <input className={`${inputCls} mt-1`} value={retSupplier} onChange={e => setRetSupplier(e.target.value)} placeholder="أو اسم شركة يدوياً" disabled={!!retSupplierId} />
               </div>
               <div>
                 <span className={labelCls}>النوع</span>
@@ -1024,6 +1188,7 @@ export const PharmacyCareView: React.FC<PharmacyCareViewProps> = ({
                 >
                   <Copy className="w-3.5 h-3.5" /> نسخ المستند
                 </button>
+                {isAdmin && <button className="text-rose-600" title="حذف المستند (مدير)" onClick={() => removeRecord(`المستند ${doc.number}`, prev => ({ ...prev, returnDocs: prev.returnDocs.filter(x => x.id !== doc.id) }))}><Trash2 className="w-3.5 h-3.5" /></button>}
                 <select
                   className="p-1.5 text-[11px] rounded-lg border border-slate-200 bg-white font-bold"
                   value={doc.status}

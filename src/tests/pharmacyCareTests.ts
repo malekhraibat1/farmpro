@@ -4,6 +4,18 @@
  */
 import {
   addDaysISO,
+  applyClaimPayment,
+  applyDeliveryPayment,
+  backupCareBeforeImport,
+  clearCareData,
+  deleteInsurer,
+  deleteOrArchivePatient,
+  earnPointsTxn,
+  isValidDateISO,
+  jerusalemToday,
+  loadCareDataResult,
+  saveCareData,
+  validateCareData,
   canRedeem,
   claimSummary,
   claimsToCsv,
@@ -26,7 +38,7 @@ import {
   validateReading,
   whatsAppLink,
 } from '../services/pharmacyCareService';
-import type { InsuranceClaim, RefillPlan } from '../types/pharmacyCare';
+import type { InsuranceClaim, PharmacyCareData, RefillPlan } from '../types/pharmacyCare';
 import type { Medicine } from '../types';
 
 export function runPharmacyCareTests(assert: (condition: boolean, testName: string) => void): void {
@@ -140,4 +152,102 @@ export function runPharmacyCareTests(assert: (condition: boolean, testName: stri
   assert(partial.patients.length === 1 && partial.claims.length === 0 && partial.settings.pointValue === 0.01,
     'بيانات ناقصة/تالفة جزئياً تُستكمل دون كسر');
   assert(emptyCareData().version === 1, 'إصدار بنية بيانات الخدمات = 1');
+
+  /* ---------- إصلاحات تدقيق #5 ---------- */
+  // تواريخ القدس بلا إزاحة: 22:30 UTC شتاءً = 00:30 اليوم التالي في القدس
+  assert(jerusalemToday(new Date('2026-12-30T22:30:00Z')) === '2026-12-31', 'اليوم بتوقيت القدس لا UTC');
+  assert(jerusalemToday(new Date('2026-12-30T10:00:00Z')) === '2026-12-30', 'منتصف النهار بالقدس نفس اليوم');
+  assert(addDaysISO('2026-03-27', 1) === '2026-03-28' && addDaysISO('2026-10-25', 1) === '2026-10-26', 'إضافة أيام عبر التوقيت الصيفي بلا إزاحة');
+  assert(isValidDateISO('2026-02-29') === false && isValidDateISO('2028-02-29') === true && !isValidDateISO('2026-13-01'), 'تواريخ تقويمية صارمة');
+
+  // بيانات صالحة كاملة للاختبارات التالية
+  const validData = (): PharmacyCareData => ({
+    ...emptyCareData(),
+    patients: [{ id: 'p1', name: 'مريض تجريبي', createdAt: '2026-12-01' }],
+    insurers: [{ id: 'i1', name: 'تأمين تجريبي', coveragePercent: 80 }],
+  });
+  assert(validateCareData(validData()).ok, 'بيانات كاملة صالحة تُقبل');
+  assert(!validateCareData({}).ok, 'استيراد {} يُرفض ولا يفرّغ البيانات');
+  assert(!validateCareData({ version: 1, patients: [] }).ok, 'ملف جزئي يُرفض كاملاً');
+  assert(!validateCareData(null).ok && !validateCareData('x').ok && !validateCareData([]).ok, 'ملف خاطئ النوع يُرفض');
+  const badItem = validData(); (badItem.patients as unknown[]).push({ id: 'p2' });
+  assert(!validateCareData(badItem).ok, 'عنصر ناقص الحقول يُرفض');
+  const orphan = validData();
+  orphan.refills.push({ id: 'r9', patientId: 'ghost', medicineName: 'x', quantity: 1, cycleDays: 30, lastDispensedAt: '2026-12-01', nextDueAt: '2026-12-31', active: true });
+  assert(!validateCareData(orphan).ok, 'رابط لمريض غير موجود (يتيم) يُرفض');
+  const dupId = validData(); dupId.patients.push({ id: 'p1', name: 'مكرر', createdAt: '2026-12-01' });
+  assert(!validateCareData(dupId).ok, 'معرّف مكرر يُرفض');
+  const badMoney = validData();
+  badMoney.claims.push({ id: 'c9', number: 'CLM-9', patientId: 'p1', patientName: 'م', insurerId: 'i1', insurerName: 'ت', date: '2026-12-01', total: 100, insurerShare: 80, patientShare: 10, status: 'draft' });
+  assert(!validateCareData(badMoney).ok, 'حصص لا تساوي الإجمالي تُرفض');
+  const nanData = validData(); nanData.settings.pointValue = NaN;
+  assert(!validateCareData(nanData).ok, 'NaN في الإعدادات يُرفض');
+  const negData = validData(); negData.deliveries.push({ id: 'd9', number: 'DLV-9', customerName: 'ز', address: 'ع', itemsText: '', amount: -5, deliveryFee: 0, status: 'new', date: '2026-12-01' });
+  assert(!validateCareData(negData).ok, 'مبلغ سالب يُرفض');
+
+  // تخزين: تلف لا يُمحى، فشل حفظ صادق، نسخة قبل الاستيراد، مسح فعلي
+  const mem = () => {
+    const m = new Map<string, string>();
+    return {
+      m,
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, val: string) => { m.set(k, val); },
+      removeItem: (k: string) => { m.delete(k); },
+    };
+  };
+  const st1 = mem(); st1.setItem('pharma_care_v1', '{corrupt');
+  const corrupt = loadCareDataResult('default', st1);
+  assert(corrupt.status === 'corrupt' && st1.getItem('pharma_care_v1') === '{corrupt', 'التلف لا يُمحى عند الفتح');
+  assert(!!corrupt.corruptBackupKey && st1.getItem(corrupt.corruptBackupKey) === '{corrupt', 'الأصل التالف محفوظ للاسترداد');
+  const st2 = mem(); st2.setItem('pharma_care_v1', '{}');
+  assert(loadCareDataResult('default', st2).status === 'corrupt' && st2.getItem('pharma_care_v1') === '{}', '{} محفوظ يُعامل كتلف لا كبيانات فارغة');
+  const st3 = mem();
+  assert(saveCareData(validData(), 'default', st3).ok && loadCareDataResult('default', st3).status === 'ok', 'حفظ صالح ثم قراءة صالحة');
+  const full = { getItem: () => null, setItem: () => { throw new Error('quota'); }, removeItem: () => {} };
+  assert(!saveCareData(validData(), 'default', full).ok, 'فشل الحفظ يُرجع خطأ لا نجاحاً كاذباً');
+  assert(!saveCareData({} as PharmacyCareData, 'default', mem()).ok, 'حفظ بيانات غير صالحة يُرفض');
+  const st4 = mem();
+  assert(backupCareBeforeImport(validData(), 'default', st4).ok && !!st4.getItem('pharma_care_v1_pre_import_backup'), 'نسخة قبل الاستيراد تُكتب');
+  saveCareData(validData(), 'default', st4);
+  assert(clearCareData('default', st4).ok && st4.getItem('pharma_care_v1') === null && st4.getItem('pharma_care_v1_pre_import_backup') === null, 'المسح العام يمسح بيانات الخدمات فعلياً');
+
+  // دفع جزئي حقيقي: تأمين وتوصيل
+  const claim2 = claim({ status: 'submitted', paidAmount: 0 });
+  const pay1 = applyClaimPayment(claim2, 30, '2026-12-30');
+  assert(pay1.ok && pay1.value.paidAmount === 30 && pay1.value.status === 'submitted', 'دفعة تأمين جزئية تتراكم ولا تُكمل المطالبة');
+  const pay2 = pay1.ok ? applyClaimPayment(pay1.value, 50, '2026-12-31') : pay1;
+  assert(pay2.ok && pay2.value.status === 'paid' && pay2.value.paidAmount === 80, 'اكتمال الدفع وحده يجعلها مدفوعة');
+  assert(!applyClaimPayment(claim2, 81, '2026-12-30').ok, 'دفعة أكبر من حصة التأمين تُرفض');
+  assert(!applyClaimPayment(claim2, NaN, '2026-12-30').ok && !applyClaimPayment(claim2, -1, '2026-12-30').ok, 'دفعة NaN/سالبة تُرفض');
+  assert(!applyClaimPayment(claim({ status: 'draft' }), 10, '2026-12-30').ok, 'لا دفعة على مسودة');
+  const partialSum = claimSummary([claim({ status: 'submitted', paidAmount: 30 })]);
+  assert(partialSum.paidTotal === 30 && partialSum.outstanding === 50, 'الملخص يحسب الدفع الجزئي مدفوعاً ومتبقياً');
+  const order = { id: 'o1', number: 'DLV-1', customerName: 'ز', address: 'ع', itemsText: '', amount: 50, deliveryFee: 5, status: 'delivered' as const, date: '2026-12-30', paidAmount: 20 };
+  const dPay = applyDeliveryPayment(order, 35, '2026-12-30');
+  assert(dPay.ok && dPay.value.paidAmount === 55, 'تحصيل توصيل جزئي يتراكم حتى الإجمالي');
+  assert(!applyDeliveryPayment(order, 36, '2026-12-30').ok, 'تحصيل أكبر من المتبقي يُرفض');
+  const dTotals = deliveryTotals([order, { ...order, id: 'o2', status: 'out' as const, paidAmount: 55 }]);
+  assert(dTotals.deliveredCollected === 20 && dTotals.deliveredOutstanding === 35 && dTotals.codExpected === 0, 'مجاميع التوصيل بعد الدفع الجزئي');
+
+  // نقاط بمرجع ومنع التكرار
+  const earn1 = earnPointsTxn([], 'p1', 100, 'INV-1', 1, '2026-12-30');
+  assert(earn1.ok && earn1.txn.points === 100 && earn1.txn.invoiceRef === 'INV-1', 'كسب نقاط بمرجع فاتورة');
+  assert(earn1.ok && !earnPointsTxn([{ id: 'x', ...earn1.txn }], 'p1', 100, 'inv-1', 1, '2026-12-30').ok, 'نفس مرجع الفاتورة لا يكسب مرتين');
+  assert(!earnPointsTxn([], 'p1', 100, '  ', 1, '2026-12-30').ok, 'كسب بلا مرجع يُرفض');
+  assert(!earnPointsTxn([], 'p1', NaN, 'INV-2', 1, '2026-12-30').ok && !earnPointsTxn([], 'p1', -5, 'INV-2', 1, '2026-12-30').ok, 'كسب بمبلغ NaN/سالب يُرفض');
+  assert(splitInsurance(NaN, 80).insurerShare === 0 && splitInsurance(100, NaN).patientShare === 0, 'تقسيم NaN لا ينتج مبالغ وهمية');
+  assert(!canRedeem(70, 10.5), 'استبدال كسري يُرفض');
+
+  // حذف/أرشفة بلا يتيمات وحذف شركة مرتبطة
+  const withRefill = validData();
+  withRefill.refills.push({ id: 'r1', patientId: 'p1', medicineName: 'x', quantity: 1, cycleDays: 30, lastDispensedAt: '2026-12-01', nextDueAt: '2026-12-31', active: true });
+  const archived = deleteOrArchivePatient(withRefill, 'p1', '2026-12-30');
+  assert(archived.archived && archived.data.patients[0].archivedAt === '2026-12-30' && !archived.data.refills[0].active, 'مريض بسجلات يُؤرشف وتُوقف وصفاته');
+  const deleted = deleteOrArchivePatient(validData(), 'p1', '2026-12-30');
+  assert(!deleted.archived && deleted.data.patients.length === 0, 'مريض بلا سجلات يُحذف فعلياً');
+  const withClaim = validData();
+  withClaim.claims.push({ id: 'c1', number: 'CLM-1', patientId: 'p1', patientName: 'م', insurerId: 'i1', insurerName: 'ت', date: '2026-12-01', total: 100, insurerShare: 80, patientShare: 20, status: 'draft' });
+  assert(!deleteInsurer(withClaim, 'i1').ok, 'شركة مرتبطة بمطالبة لا تُحذف');
+  assert(deleteInsurer(validData(), 'i1').ok, 'شركة غير مرتبطة تُحذف');
+  assert(claimsToCsv([claim({ patientName: '=SUM(A1)' })]).includes("'=SUM"), 'CSV يمنع حقن الصيغ');
 }

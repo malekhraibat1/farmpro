@@ -36,6 +36,10 @@ import { AppStorage } from '../services/storage';
 import { AppSettings, UserRole } from '../types';
 import { QRCodeDisplay } from './QRCodeDisplay';
 import {
+  buildInstanceShareText,
+  downloadInstanceBackup,
+} from './pharmacyInstanceManagerUtils';
+import {
   SupabaseService,
   SUPABASE_SQL_SCHEMA,
   SUPABASE_RLS_FIX_SQL,
@@ -298,10 +302,7 @@ export function PharmacyInstanceManagerModal({
       inst.supabaseConfig?.url && inst.supabaseConfig?.anonKey
         ? InstanceService.buildInstanceUrlWithSync(inst.id)
         : InstanceService.buildInstanceUrl(inst.id);
-    const cloudInfo = inst.supabaseConfig?.url
-      ? `\n☁️ السيرفر السحابي الخاص: متصل ومستقل (${inst.supabaseConfig.url})\n⚡ ميزة: يتصل تلقائياً بالسيرفر السحابي فور فتح الرابط!`
-      : `\n💻 وضع التشغيل: محلي معزول`;
-    const text = `🏢 بيانات الدخول والتشغيل لصيدلية: ${inst.pharmacyName}\n🔗 الرابط المباشر:\n${url}\n\n👤 اسم المستخدم: ${inst.username || 'admin'}\n🔑 كلمة المرور: (يُرسلها لك المدير بشكل منفصل)\n🛡️ كود النسخة: ${inst.code}${cloudInfo}`;
+    const text = buildInstanceShareText(inst, url);
     navigator.clipboard.writeText(text);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2500);
@@ -330,14 +331,7 @@ export function PharmacyInstanceManagerModal({
   };
 
   const handleExportBundle = (instance: PharmacyInstance) => {
-    const backupJson = AppStorage.exportFullBackup(instance.id);
-    const blob = new Blob([backupJson], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `نسخة_صيدلية_${instance.pharmacyName}_${instance.code}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
+    downloadInstanceBackup(instance);
   };
 
   return (

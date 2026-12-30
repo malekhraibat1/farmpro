@@ -85,6 +85,9 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   }
 
   results.push('--- بدء اختبارات وحدة الأمان لنظام FarmPro ---');
+  results.push('\n[C1] خدمات الصيدلية (مرضى/ولاء/تأمين/توصيل/قياسات/مستندات):');
+  runPharmacyCareTests(assert);
+
 
   // 1. Storage & No Default Passwords Test
   results.push('\n[1] فحص إعدادات الأمان والتخزين (Storage & Defaults):');
@@ -336,9 +339,6 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   } as Medicine);
   const withBatches = (over: Partial<Medicine> = {}, batches: any[] = []): Medicine =>
     recomputeAggregates({ ...med0(over), batches: batches.map((b, i) => ({ id: `b${i + 1}`, receivedAt: '2026-01-01', ...b })) } as Medicine);
-
-  results.push('\n[C1] خدمات الصيدلية (مرضى/ولاء/تأمين/توصيل/قياسات/مستندات):');
-  runPharmacyCareTests(assert);
 
   results.push('\n[I8] التنبيهات الذكية ومسودة طلب الشراء:');
   const recent = { receivedAt: '2026-10-20' };

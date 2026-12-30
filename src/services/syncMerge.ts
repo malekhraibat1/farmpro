@@ -108,7 +108,7 @@ export function stableStringify(value: unknown): string {
 
 /** محتوى السجل دون بيانات المزامنة، لمعرفة هل تغيّر فعلاً */
 export function contentOf(record: SyncRecord): string {
-  const { updatedAt: _u, version: _v, ...rest } = record as Record<string, unknown>;
+  const { updatedAt: _u, version: _v, ...rest } = record as unknown as Record<string, unknown>;
   return stableStringify(rest);
 }
 

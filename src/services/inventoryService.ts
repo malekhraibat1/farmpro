@@ -49,6 +49,30 @@ export function minSubUnitPriceOf(m: Pick<Medicine, 'minSellPrice' | 'unitsPerPa
 const safeQty = (n: unknown): number => (Number.isFinite(n as number) ? Math.max(0, Math.floor(n as number)) : 0);
 const safeMoney = (n: unknown): number => (isFiniteNonNegative(n) ? round2(n as number) : 0);
 
+/**
+ * ترحيل السائب القديم (رقم مجرد بلا تشغيلة) إلى looseBatches مربوطاً
+ * بأقرب تشغيلة صالحة انتهاءً، فإن لم توجد فبتشغيلة الحقول المجمّعة؛
+ * يبقى معزولاً عن البيع إن كان منتهياً/تالفاً. بدونه كان syncLoose
+ * يمسح looseUnits القديم بصمت عند أي إعادة تجميع قبل التطبيع.
+ */
+export function migrateLegacyLoose(m: Medicine): Medicine {
+  if (m.looseBatches && m.looseBatches.length > 0) return m;
+  const loose = safeQty(m.looseUnits);
+  if (loose <= 0) return { ...m, looseBatches: [] };
+  const batches = m.batches || [];
+  const sorted = [...batches].sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+  const origin =
+    sorted.find(b => !isExpired(b.expiryDate)) ||
+    batches.find(b => b.batchNumber === m.batchNumber && b.expiryDate === m.expiryDate) ||
+    sorted[0];
+  return {
+    ...m,
+    looseBatches: origin
+      ? [{ batchId: origin.id, batchNumber: origin.batchNumber, expiryDate: origin.expiryDate, units: loose, unitCost: safeMoney(origin.purchasePrice) }]
+      : [{ batchId: `${m.id}-loose-legacy`, batchNumber: m.batchNumber || 'سائب قديم', expiryDate: m.expiryDate || '', units: loose, unitCost: safeMoney(m.purchasePrice) }],
+  };
+}
+
 /** يزامن looseUnits مع مجموع looseBatches وينظّف الأجزاء الفارغة/التالفة العدد */
 export function syncLoose(m: Medicine): Medicine {
   const looseBatches = (m.looseBatches || [])
@@ -81,7 +105,7 @@ export function recomputeAggregates(m: Medicine): Medicine {
     cost = sorted[0].purchasePrice;
   }
 
-  return syncLoose({ ...m, batches, stockQuantity: stock, expiryDate: expiry, batchNumber, purchasePrice: cost });
+  return syncLoose(migrateLegacyLoose({ ...m, batches, stockQuantity: stock, expiryDate: expiry, batchNumber, purchasePrice: cost }));
 }
 
 /** يضمن وجود التشغيلات (ترحيل البيانات القديمة) وقيماً سليمة للوحدات والسائب */
@@ -108,23 +132,7 @@ export function normalizeMedicine(m: Medicine): Medicine {
     return { ...b, id };
   });
   next.unitsPerPack = packSizeOf(next);
-  // ترحيل السائب القديم (رقم مجرد بلا تشغيلة): يُربط بأقرب تشغيلة صالحة انتهاءً،
-  // فإن لم توجد فبتشغيلة الحقول المجمّعة؛ يبقى معزولاً عن البيع إن كان منتهياً/تالفاً.
-  if (!next.looseBatches || next.looseBatches.length === 0) {
-    const loose = safeQty(next.looseUnits);
-    if (loose > 0) {
-      const sorted = [...next.batches].sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
-      const origin =
-        sorted.find(b => !isExpired(b.expiryDate)) ||
-        next.batches.find(b => b.batchNumber === next.batchNumber && b.expiryDate === next.expiryDate) ||
-        sorted[0];
-      next.looseBatches = origin
-        ? [{ batchId: origin.id, batchNumber: origin.batchNumber, expiryDate: origin.expiryDate, units: loose, unitCost: safeMoney(origin.purchasePrice) }]
-        : [{ batchId: `${next.id}-loose-legacy`, batchNumber: next.batchNumber || 'سائب قديم', expiryDate: next.expiryDate || '', units: loose, unitCost: safeMoney(next.purchasePrice) }];
-    } else {
-      next.looseBatches = [];
-    }
-  }
+  next = migrateLegacyLoose(next);
   return recomputeAggregates(next);
 }
 

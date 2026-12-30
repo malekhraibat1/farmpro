@@ -26,7 +26,7 @@
  * لا تنبيهات تداخل دوائي هنا عمداً.
  */
 import { Medicine, MedicineBatch, SaleInvoice, StockMovement } from '../types';
-import { normalizeMedicine, packSizeOf } from './inventoryService';
+import { normalizeMedicine, packSizeOf, sellableLooseUnits } from './inventoryService';
 import { round2 } from './saleService';
 
 const MS_DAY = 24 * 60 * 60 * 1000;
@@ -366,8 +366,9 @@ export function effectiveStock(m: Medicine, today: Date = new Date()): number {
   const batches = batchesOf(m);
   const valid = batches.filter(b => isValidUnexpired(b, today));
   const packs = valid.reduce((s, b) => s + Math.max(0, Math.floor(Number(b.quantity) || 0)), 0);
-  const loose =
-    valid.length > 0 ? Math.max(0, Math.floor(Number(m.looseUnits) || 0)) / packSizeOf(m) : 0;
+  // السائب الصالح فقط من تشغيلته الأصلية: سائب منتهٍ لا يُحسب حتى لو
+  // وُجدت تشغيلة صالحة أخرى، والسائب القديم يُرحَّل قبل الحكم عليه.
+  const loose = sellableLooseUnits(m, today) / packSizeOf(m);
   return round2(packs + loose);
 }
 

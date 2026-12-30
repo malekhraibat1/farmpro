@@ -303,29 +303,31 @@ export default function App() {
     };
   }, [currentRole, settings.sessionTimeoutMinutes, showToast]);
 
-  // المزامنة الدورية إلى Supabase كل 10 دقائق إذا كان متصلاً
+  // مزامنة دورية كاملة (دمج متعدد الأجهزة) كل 10 دقائق إذا كان متصلاً.
+  // النتيجة المدمجة تُطبَّق على الحالة فوراً، وإلا كتبت الحالة القديمة
+  // فوق ما جاء من الأجهزة الأخرى عند أول حفظ تالٍ.
   useEffect(() => {
     const activeInstId = InstanceService.getActiveInstanceId();
     const config = SupabaseService.getConfig(activeInstId);
     if (!config.isConnected) return;
 
+    let syncing = false;
     const syncInterval = setInterval(async () => {
+      if (syncing || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      syncing = true;
       try {
-        await SupabaseService.pushAllDataToSupabase(
-          entities,
-          medicines,
-          sales,
-          transactions,
-          expenses,
-          settings
-        );
+        const res = await SupabaseService.syncNow();
+        if (res.data) handleApplyImportedData(res.data);
       } catch (err) {
         console.warn('Periodic background Supabase sync failed:', err);
+      } finally {
+        syncing = false;
       }
     }, 10 * 60 * 1000);
 
     return () => clearInterval(syncInterval);
-  }, [entities, medicines, sales, transactions, expenses]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Notifications calculation
   const now = new Date();
@@ -820,24 +822,47 @@ export default function App() {
     AppStorage.saveTransactions([]);
   };
 
+  // تطبيق نتيجة مزامنة مدمجة (محلي + سحابي) على الحالة والتخزين.
+  // الحفظ هنا بلا تتبع حذف: ما غاب من النتيجة حُذف أصلاً بشاهد حذف.
   const handleApplyImportedData = (data: {
     entities: Entity[];
     medicines: Medicine[];
     sales: SaleInvoice[];
     transactions: FinancialTransaction[];
     expenses: Expense[];
+    purchases?: PurchaseInvoice[];
+    movements?: StockMovement[];
+    shifts?: Shift[];
+    settings?: AppSettings;
   }) => {
     const normalized = normalizeMedicines(data.medicines);
+    const noTrack = { trackDeletions: false };
     setEntities(data.entities);
     setMedicines(normalized);
     setSales(data.sales);
     setTransactions(data.transactions);
     setExpenses(data.expenses);
-    AppStorage.saveEntities(data.entities);
-    AppStorage.saveMedicines(normalized);
-    AppStorage.saveSales(data.sales);
-    AppStorage.saveTransactions(data.transactions);
-    AppStorage.saveExpenses(data.expenses);
+    AppStorage.saveEntities(data.entities, undefined, noTrack);
+    AppStorage.saveMedicines(normalized, undefined, noTrack);
+    AppStorage.saveSales(data.sales, undefined, noTrack);
+    AppStorage.saveTransactions(data.transactions, undefined, noTrack);
+    AppStorage.saveExpenses(data.expenses, undefined, noTrack);
+    if (data.purchases) {
+      setPurchases(data.purchases);
+      AppStorage.savePurchases(data.purchases, undefined, noTrack);
+    }
+    if (data.movements) {
+      setMovements(data.movements);
+      AppStorage.saveMovements(data.movements, undefined, noTrack);
+    }
+    if (data.shifts) {
+      setShifts(data.shifts);
+      AppStorage.saveShifts(data.shifts, undefined, noTrack);
+    }
+    if (data.settings) {
+      setSettings(data.settings);
+      AppStorage.saveSettings(data.settings);
+    }
   };
 
   // Check license expiry

@@ -50,10 +50,16 @@ import {
   buildPurchaseDraft,
   computeAlerts,
   draftTotal,
+  effectiveStock,
+  expiryDaysLeft,
+  jerusalemDateString,
+  parseDaysInput,
+  parseQtyInput,
   purchaseDraftToCsv,
   purchaseDraftToWhatsAppText,
   salesRateByMedicine,
   summarizeAlerts,
+  tryCopyText,
 } from '../services/alertsService';
 import type { StockMovement } from '../types';
 
@@ -481,7 +487,7 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   assert(alerts[0].severity === 'critical', 'الترتيب: الحرج أولاً');
   const summary = summarizeAlerts(alerts);
   assert(summary.expiryWindows.within30 === 1 && summary.expiryWindows.within90 === 2, 'ملخص نوافذ الانتهاء تراكمي (30 داخل 90)');
-  assert(summary.expiryValueAtRisk === 20 + 20 + 30, 'قيمة المنتهي+قرب الانتهاء بالتكلفة');
+  assert(summary.expiryValueAtRisk === 20 + 30 && summary.expiredValue === 20, 'قيمة قرب الانتهاء منفصلة عن قيمة المنتهي (لا خلط)');
   // حركة حديثة تُلغي الركود
   const moveRecent: StockMovement[] = [
     { id: 'mv1', date: '2026-10-21T09:00:00', medicineId: 'a-stale', medicineName: 'راكد', type: 'stocktake', packsDelta: 0, recordedBy: 'اختبار' },
@@ -513,6 +519,132 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
     ''
   );
   assert(csvEsc.includes('"دواء ""خاص"", بتركيز"'), 'CSV يهرّب الفواصل وعلامات الاقتباس في الأسماء');
+
+  // إصلاحات تدقيق التنبيهات: حدود أيام القدس، فجر اليوم، سالب، تالف،
+  // ركود تشغيلة، CSV، وحقول الإدخال. (قسم مستقل حتى لا يتصادم ترقيمه
+  // مع أقسام PRs أخرى في هذا الملف؛ كل اختبارات [I8] أعلاه باقية.)
+  results.push('\n[I8-إصلاحات] حدود التنبيهات والتصدير:');
+  const T_JER = new Date('2026-10-22T07:00:00Z'); // 10:00 بتوقيت القدس
+  assert(jerusalemDateString(T_JER) === '2026-10-22', 'تاريخ اليوم بتوقيت Asia/Jerusalem');
+  assert(expiryDaysLeft('2026-10-21', T_JER) === -1, 'انتهاء أمس = -1 (منتهية، لا «بعد 0 يوم»)');
+  assert(expiryDaysLeft('2026-10-22', T_JER) === 0, 'انتهاء اليوم = 0');
+  assert(expiryDaysLeft('2026-10-23', T_JER) === 1, 'انتهاء غداً = 1');
+  assert(expiryDaysLeft('2026-11-21', T_JER) === 30 && expiryDaysLeft('2026-11-22', T_JER) === 31, 'حد نافذة 30 دقيق بلا إزاحة');
+  assert(expiryDaysLeft('2026-12-21', T_JER) === 60 && expiryDaysLeft('2026-12-22', T_JER) === 61, 'حد نافذة 60 دقيق');
+  assert(expiryDaysLeft('2027-01-20', T_JER) === 90 && expiryDaysLeft('2027-01-21', T_JER) === 91, 'حد نافذة 90 دقيق');
+  assert(expiryDaysLeft('2027-02-30', T_JER) === null && expiryDaysLeft('2027-99-99', T_JER) === null && expiryDaysLeft('', T_JER) === null, 'تاريخ غير حقيقي/فارغ = تالف صراحة');
+  const boundaryMeds = [
+    withBatches({ id: 'b-yesterday', tradeName: 'أمس', minQuantity: 0 }, [{ batchNumber: 'Y', expiryDate: '2026-10-21', quantity: 2, purchasePrice: 5, receivedAt: '2026-10-20' }]),
+    withBatches({ id: 'b-today', tradeName: 'اليوم', minQuantity: 0 }, [{ batchNumber: 'T', expiryDate: '2026-10-22', quantity: 2, purchasePrice: 5, receivedAt: '2026-10-20' }]),
+    withBatches({ id: 'b-91', tradeName: 'بعد91', minQuantity: 0 }, [{ batchNumber: 'N', expiryDate: '2027-01-21', quantity: 2, purchasePrice: 5, receivedAt: '2026-10-20' }]),
+  ];
+  const boundaryAlerts = computeAlerts(boundaryMeds, [], [], { today: T_JER });
+  const bYesterday = boundaryAlerts.find(a => a.medicineId === 'b-yesterday');
+  const bToday = boundaryAlerts.find(a => a.medicineId === 'b-today');
+  assert(bYesterday?.kind === 'expired' && bYesterday.message.includes('انتهت أمس'), 'منتهية أمس تظهر منتهية لا قرب انتهاء');
+  assert(bToday?.kind === 'expiry' && bToday.daysLeft === 0 && bToday.message.includes('تنتهي اليوم'), 'تنتهي اليوم واضحة بنافذة 30');
+  assert(!boundaryAlerts.some(a => a.medicineId === 'b-91'), 'بعد 91 يوماً خارج نوافذ التنبيه');
+  assert(effectiveStock(boundaryMeds[0], T_JER) === 0 && effectiveStock(boundaryMeds[1], T_JER) === 2, 'المنتهي أمس خارج المخزون الفعّال ومنتهي اليوم داخله');
+
+  // فجر اليوم المحلي + فترة دقيقة لا تطول يوماً
+  const dawn = new Date('2026-12-29T22:30:00Z'); // 2026-12-30 00:30 بالقدس
+  assert(jerusalemDateString(dawn) === '2026-12-30', 'فجر القدس لا يرجع لليوم السابق UTC');
+  const dawnMed = withBatches({ id: 'dawn', tradeName: 'فجر', minQuantity: 0 }, [{ batchNumber: 'D', expiryDate: '2028-01-01', quantity: 0, purchasePrice: 1 }]);
+  const dawnRate = salesRateByMedicine([dawnMed], [
+    { id: 'd1', invoiceNumber: 'D1', date: '2026-12-30 00:15', items: [{ medicineId: 'dawn', medicineName: 'فجر', quantity: 5, unitPrice: 1, subtotal: 5 }] } as any,
+    { id: 'd2', invoiceNumber: 'D2', date: '2026-12-29T22:15:00Z', items: [{ medicineId: 'dawn', medicineName: 'فجر', quantity: 2, unitPrice: 1, subtotal: 2 }] } as any,
+    { id: 'd3', invoiceNumber: 'D3', date: '2026-12-29 23:00', items: [{ medicineId: 'dawn', medicineName: 'فجر', quantity: 100, unitPrice: 1, subtotal: 100 }] } as any,
+    { id: 'd4', invoiceNumber: 'D4', date: '2026-12-31 01:00', items: [{ medicineId: 'dawn', medicineName: 'فجر', quantity: 100, unitPrice: 1, subtotal: 100 }] } as any,
+    { id: 'd5', invoiceNumber: 'D5', date: '2026-02-30', items: [{ medicineId: 'dawn', medicineName: 'فجر', quantity: 100, unitPrice: 1, subtotal: 100 }] } as any,
+  ], { periodDays: 1, today: dawn });
+  assert(dawnRate.get('dawn')?.soldInPeriod === 7, 'فاتورة فجر اليوم (محلية وUTC) تدخل، وأمس/غداً/التالفة لا تدخل فترة اليوم الواحد');
+  const periodRate = salesRateByMedicine([dawnMed], [
+    { id: 'p1', invoiceNumber: 'P1', date: '2026-09-22', items: [{ medicineId: 'dawn', medicineName: 'فجر', quantity: 100, unitPrice: 1, subtotal: 100 }] } as any,
+    { id: 'p2', invoiceNumber: 'P2', date: '2026-09-23', items: [{ medicineId: 'dawn', medicineName: 'فجر', quantity: 30, unitPrice: 1, subtotal: 30 }] } as any,
+  ], { periodDays: 30, today: T_JER });
+  assert(periodRate.get('dawn')?.soldInPeriod === 30 && periodRate.get('dawn')!.dailyRate === 1, 'آخر 30 يوماً = 2026-09-23..10-22 شاملة الطرفين فقط (لا 31 يوماً)');
+
+  // مبيعات سالبة/مرتجعات لا تُخفي النفاد
+  const negMed = withBatches({ id: 'neg', tradeName: 'مرتجع', minQuantity: 0, purchasePrice: 4 }, [{ batchNumber: 'R', expiryDate: '2028-01-01', quantity: 0, purchasePrice: 4, receivedAt: '2026-10-20' }]);
+  const negSales: SaleInvoice[] = [
+    { id: 'n1', invoiceNumber: 'N1', date: '2026-10-20', items: [{ medicineId: 'neg', medicineName: 'مرتجع', quantity: 10, unitPrice: 8, subtotal: 80 }] } as any,
+    { id: 'n2', invoiceNumber: 'N2', date: '2026-10-21', items: [{ medicineId: 'neg', medicineName: 'مرتجع', quantity: -15, unitPrice: 8, subtotal: -120 }] } as any,
+  ];
+  const negRate = salesRateByMedicine([negMed], negSales, { periodDays: 30, today: T_JER }).get('neg');
+  assert(negRate?.soldInPeriod === 0 && negRate!.grossSoldInPeriod === 10 && negRate!.returnedInPeriod === 15 && negRate!.dailyRate === 0, 'الصافي بعد مرتجع أكبر لا ينزل تحت صفر والإجمالي محفوظ');
+  assert(computeAlerts([negMed], negSales, [], { today: T_JER }).some(a => a.kind === 'out_of_stock'), 'مرتجع سالب لا يُخفي تنبيه نفاد صنف باع فعلاً');
+  assert((buildPurchaseDraft([negMed], negSales, { today: T_JER }).lines[0]?.suggestedQty ?? 0) >= 1, 'النافد بصافي صفر بعد مرتجعات يبقى في المسودة بكمية قابلة للتعديل');
+  const netRate = salesRateByMedicine([negMed], [
+    { id: 'n3', invoiceNumber: 'N3', date: '2026-10-20', items: [{ medicineId: 'neg', medicineName: 'مرتجع', quantity: 30, unitPrice: 8, subtotal: 240 }] } as any,
+    { id: 'n4', invoiceNumber: 'N4', date: '2026-10-21', items: [{ medicineId: 'neg', medicineName: 'مرتجع', quantity: -10, unitPrice: 8, subtotal: -80 }] } as any,
+  ], { periodDays: 30, today: T_JER }).get('neg');
+  assert(netRate?.soldInPeriod === 20, 'مرتجع جزئي يُخصم من الصافي (30-10=20)');
+
+  // تاريخ تالف + تكلفة ملوثة بالمنتهي/التالف
+  const corruptMed = withBatches({ id: 'corrupt', tradeName: 'تالف', minQuantity: 10 }, [
+    { batchNumber: 'BAD', expiryDate: '2027-02-30', quantity: 5, purchasePrice: 100, receivedAt: '2026-10-20' },
+    { batchNumber: 'OLD', expiryDate: '2026-10-01', quantity: 10, purchasePrice: 100, receivedAt: '2026-10-20' },
+    { batchNumber: 'OK', expiryDate: '2028-01-01', quantity: 3, purchasePrice: 2, receivedAt: '2026-10-20' },
+  ]);
+  const corruptAlerts = computeAlerts([corruptMed], [], [], { today: T_JER });
+  assert(corruptAlerts.some(a => a.kind === 'invalid_date' && a.severity === 'critical'), 'تاريخ انتهاء تالف = تنبيه صريح منفصل حرج');
+  assert(effectiveStock(corruptMed, T_JER) === 3, 'التالف والمنتهي خارج المخزون الفعّال');
+  const corruptMin = corruptAlerts.find(a => a.kind === 'below_min');
+  assert(corruptMin?.valueAtCost === 6, 'قيمة تنبيه الحد الأدنى من الصالح فقط (3×2 لا متوسط ملوث)');
+  const corruptDraft = buildPurchaseDraft([corruptMed], [], { today: T_JER });
+  assert(corruptDraft.lines[0]?.unitCost === 2 && corruptDraft.lines[0]!.suggestedQty === 7, 'مسودة: تكلفة وكمية من الصالح فقط (حد 10 - مخزون 3)');
+  const corruptSummary = summarizeAlerts(corruptAlerts);
+  assert(corruptSummary.invalidDateValue === 500 && corruptSummary.expiredValue === 1000 && corruptSummary.expiryValueAtRisk === 0, 'قيم التالف والمنتهي منفصلة عن قيمة قرب الانتهاء');
+  // سائب معزول إن كل التشغيلات منتهية، ومحسوب إن وُجدت صالحة ولو فارغة
+  const looseExpired = withBatches({ id: 'loose-exp', tradeName: 'سائب منتهي', unitsPerPack: 3, looseUnits: 6, minQuantity: 0 }, [{ batchNumber: 'L', expiryDate: '2026-10-01', quantity: 4, purchasePrice: 9 }]);
+  const looseValid = withBatches({ id: 'loose-ok', tradeName: 'سائب صالح', unitsPerPack: 3, looseUnits: 6, minQuantity: 0 }, [{ batchNumber: 'L', expiryDate: '2028-01-01', quantity: 0, purchasePrice: 9 }]);
+  assert(effectiveStock(looseExpired, T_JER) === 0 && effectiveStock(looseValid, T_JER) === 2, 'سائب التشغيلات المنتهية معزول وسائب الصالحة محسوب عبوات');
+
+  // ركود على مستوى التشغيلة لا الصنف، بلا عدّ مزدوج بالقيم
+  const twoBatchMed = withBatches({ id: 'two-batch', tradeName: 'تشغيلتان', minQuantity: 0 }, [
+    { batchNumber: 'OLD-B', expiryDate: '2028-01-01', quantity: 5, purchasePrice: 6, receivedAt: '2026-01-01' },
+    { batchNumber: 'NEW-B', expiryDate: '2028-06-01', quantity: 5, purchasePrice: 6, receivedAt: '2026-10-20' },
+  ]);
+  const allocatedSale: SaleInvoice[] = [
+    { id: 's-alloc', invoiceNumber: 'SA', date: '2026-10-21', items: [{ medicineId: 'two-batch', medicineName: 'تشغيلتان', quantity: 1, unitPrice: 10, subtotal: 10, allocations: [{ batchId: 'b2', batchNumber: 'NEW-B', expiryDate: '2028-06-01', packs: 1, units: 0, unitCost: 6 }] }] } as any,
+  ];
+  const twoBatchAlerts = computeAlerts([twoBatchMed], allocatedSale, [], { today: T_JER });
+  assert(twoBatchAlerts.some(a => a.kind === 'stagnant' && a.batchNumber === 'OLD-B') && !twoBatchAlerts.some(a => a.kind === 'stagnant' && a.batchNumber === 'NEW-B'), 'بيع تشغيلة جديدة لا يُخفي ركود تشغيلة قديمة لنفس الصنف');
+  const fefoMed = withBatches({ id: 'fefo', tradeName: 'فيفو', minQuantity: 0 }, [
+    { batchNumber: 'EARLY', expiryDate: '2027-06-01', quantity: 5, purchasePrice: 6, receivedAt: '2026-10-20' },
+    { batchNumber: 'LATE', expiryDate: '2028-06-01', quantity: 5, purchasePrice: 6, receivedAt: '2026-01-01' },
+  ]);
+  const fefoAlerts = computeAlerts([fefoMed], [
+    { id: 's-fefo', invoiceNumber: 'SF', date: '2026-10-21', items: [{ medicineId: 'fefo', medicineName: 'فيفو', quantity: 1, unitPrice: 10, subtotal: 10 }] } as any,
+  ], [], { today: T_JER });
+  assert(fefoAlerts.some(a => a.kind === 'stagnant' && a.batchNumber === 'LATE'), 'بيع غير مخصّص يُنسب للأقرب انتهاءً FEFO ولا يلغي ركود الأبعد');
+  const expStaleMed = withBatches({ id: 'exp-stale', tradeName: 'قريب وراكد', minQuantity: 0 }, [
+    { batchNumber: 'ES', expiryDate: '2026-11-10', quantity: 4, purchasePrice: 5, receivedAt: '2026-01-01' },
+  ]);
+  const expStaleSummary = summarizeAlerts(computeAlerts([expStaleMed], [], [], { today: T_JER }));
+  assert(expStaleSummary.expiryValueAtRisk === 20 && expStaleSummary.stagnantValue === 0, 'قيمة تشغيلة قريبة الانتهاء وراكدة لا تُحسب مرتين في الملخص');
+
+  // CSV: حقن صيغ Excel + عربية سليمة
+  const injBase = draft.lines[0];
+  const injCsv = purchaseDraftToCsv([
+    { ...injBase, medicineName: '=2+2', manufacturer: '+شركة', barcode: '@SUM(A1)', strength: '-قوة', suggestedQty: 1 },
+    { ...injBase, medicineId: 'inj2', medicineName: '\t=cmd', manufacturer: ' =cmd', barcode: '\r=cmd', strength: '', suggestedQty: 1 },
+  ], 'شيكل');
+  assert(injCsv.startsWith('\uFEFF') && injCsv.includes("'=2+2") && injCsv.includes("'+شركة") && injCsv.includes("'@SUM(A1)") && injCsv.includes("'-قوة"), 'CSV يسبق خلايا = + @ - بفاصلة علوية ضد حقن الصيغ');
+  assert(injCsv.includes("'\t=cmd") && injCsv.includes("' =cmd") && injCsv.includes("'\r=cmd"), 'CSV يحمي أيضاً Tab وCR والمسافة قبل الصيغة');
+  assert(injCsv.includes('شركة') && injCsv.includes('شيكل'), 'CSV يحتفظ بالعربية مع BOM');
+
+  // حقول فترة/تغطية وكمية: حدود ورسائل، ونسخ صادق
+  assert(parseDaysInput('30', 7, 365, 'فترة المبيعات').ok, 'حقل أيام: 30 مقبولة');
+  assert(!parseDaysInput('', 7, 365, 'فترة المبيعات').ok && !parseDaysInput('6', 7, 365).ok && !parseDaysInput('366', 7, 365).ok && !parseDaysInput('abc', 7, 365).ok && !parseDaysInput('30.5', 7, 365).ok, 'حقل أيام: فارغ/أقل من الحد/أعلى من الحد/نص/كسري مرفوضة');
+  const daysErr = parseDaysInput('9999', 7, 365, 'أيام التغطية');
+  assert(!daysErr.ok && daysErr.error.includes('365'), 'رسالة حد أعلى عربية واضحة لحقل التغطية');
+  assert(parseQtyInput('0').ok && !parseQtyInput('').ok && !parseQtyInput('-1').ok && !parseQtyInput('100001').ok, 'كمية مسودة: صفر استبعاد مقبول وفارغ/سالب/ضخم مرفوض');
+  assert(await tryCopyText('طلبية', async () => {}), 'نسخ ناجح فعلياً = true');
+  assert(!(await tryCopyText('طلبية', async () => { throw new Error('denied'); })), 'فشل النسخ = false لا نجاح كاذب');
+  assert(!(await tryCopyText('طلبية', null)), 'غياب وسيلة نسخ = false لعرض البديل اليدوي');
+  assert(buildPurchaseDraft([negMed], negSales, { today: dawn }).generatedAt === '2026-12-30', 'تاريخ توليد المسودة بتوقيت القدس فجراً');
+
 
   results.push(`\n=== النتائج: تم بنجاح: ${passed} | فشل: ${failed} ===`);
   return { passed, failed, results };

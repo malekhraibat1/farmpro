@@ -11,7 +11,11 @@ import {
 } from 'lucide-react';
 import { Medicine, SaleInvoice, StockMovement } from '../types';
 import {
+  ALERT_COVER_MAX,
+  ALERT_COVER_MIN,
   ALERT_KIND_LABELS,
+  ALERT_PERIOD_MAX,
+  ALERT_PERIOD_MIN,
   AlertKind,
   AlertSeverity,
   SEVERITY_LABELS,
@@ -19,9 +23,12 @@ import {
   buildPurchaseDraft,
   computeAlerts,
   draftTotal,
+  parseDaysInput,
+  parseQtyInput,
   purchaseDraftToCsv,
   purchaseDraftToWhatsAppText,
   summarizeAlerts,
+  tryCopyText,
 } from '../services/alertsService';
 
 interface SmartAlertsPanelProps {
@@ -39,7 +46,7 @@ const SEVERITY_CLS: Record<AlertSeverity, string> = {
   low: 'bg-sky-100 text-sky-900 border-sky-300',
 };
 
-const KIND_ORDER: AlertKind[] = ['expired', 'out_of_stock', 'expiry', 'low_cover', 'below_min', 'stagnant'];
+const KIND_ORDER: AlertKind[] = ['expired', 'invalid_date', 'out_of_stock', 'expiry', 'low_cover', 'below_min', 'stagnant'];
 
 /**
  * لوحة التنبيهات الذكية ومسودة طلب الشراء داخل شاشة المخزون.
@@ -55,10 +62,57 @@ export const SmartAlertsPanel: React.FC<SmartAlertsPanelProps> = ({
 }) => {
   const [open, setOpen] = useState(true);
   const [kindFilter, setKindFilter] = useState<AlertKind | 'all'>('all');
+  // القيم المؤكَّدة فقط تدخل الحساب؛ النص أثناء الكتابة لا يقفز ولا يعيد الحساب
   const [period, setPeriod] = useState(30);
   const [cover, setCover] = useState(30);
+  const [periodText, setPeriodText] = useState('30');
+  const [coverText, setCoverText] = useState('30');
+  const [periodError, setPeriodError] = useState('');
+  const [coverError, setCoverError] = useState('');
   const [qtyOverride, setQtyOverride] = useState<Record<string, number>>({});
-  const [msg, setMsg] = useState('');
+  const [qtyText, setQtyText] = useState<Record<string, string>>({});
+  const [qtyError, setQtyError] = useState<Record<string, string>>({});
+  const [msg, setMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [manualText, setManualText] = useState('');
+
+  const commitPeriod = () => {
+    const r = parseDaysInput(periodText, ALERT_PERIOD_MIN, ALERT_PERIOD_MAX, 'فترة المبيعات');
+    if (!r.ok) {
+      setPeriodError(r.error);
+      return;
+    }
+    setPeriodError('');
+    setPeriod(r.value);
+    setPeriodText(String(r.value));
+    setQtyText({});
+    setQtyError({});
+  };
+  const commitCover = () => {
+    const r = parseDaysInput(coverText, ALERT_COVER_MIN, ALERT_COVER_MAX, 'أيام التغطية');
+    if (!r.ok) {
+      setCoverError(r.error);
+      return;
+    }
+    setCoverError('');
+    setCover(r.value);
+    setCoverText(String(r.value));
+    setQtyText({});
+    setQtyError({});
+  };
+  const commitQty = (medicineId: string) => {
+    const text = qtyText[medicineId];
+    if (text === undefined) return;
+    const r = parseQtyInput(text);
+    if (!r.ok) {
+      setQtyError({ ...qtyError, [medicineId]: r.error });
+      return;
+    }
+    const nextError = { ...qtyError };
+    delete nextError[medicineId];
+    setQtyError(nextError);
+    setQtyOverride({ ...qtyOverride, [medicineId]: r.value });
+    setQtyText({ ...qtyText, [medicineId]: String(r.value) });
+  };
 
   const alerts = useMemo(
     () => computeAlerts(medicines, sales, movements, { periodDays: period }),
@@ -78,23 +132,57 @@ export const SmartAlertsPanel: React.FC<SmartAlertsPanelProps> = ({
   const total = draftTotal(draftLines);
   const activeLines = draftLines.filter(l => l.suggestedQty > 0).length;
 
-  const copyWhatsApp = () => {
-    navigator.clipboard?.writeText(
-      purchaseDraftToWhatsAppText(draftLines, { pharmacyName, date: draft.generatedAt })
+  const copyWhatsApp = async () => {
+    const text = purchaseDraftToWhatsAppText(draftLines, { pharmacyName, date: draft.generatedAt });
+    const copied = await tryCopyText(
+      text,
+      navigator.clipboard ? t => navigator.clipboard.writeText(t) : null
     );
-    setMsg('تم نسخ مسودة الطلبية، يمكنك لصقها في واتساب.');
+    if (copied) {
+      setManualText('');
+      setMsg({ kind: 'ok', text: 'تم نسخ مسودة الطلبية، يمكنك لصقها في واتساب.' });
+      return;
+    }
+    // بديل قديم للمتصفحات/الأذونات التي تمنع Clipboard API
+    let legacyCopied = false;
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      legacyCopied = document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch {
+      legacyCopied = false;
+    }
+    if (legacyCopied) {
+      setManualText('');
+      setMsg({ kind: 'ok', text: 'تم نسخ مسودة الطلبية، يمكنك لصقها في واتساب.' });
+    } else {
+      // لا نجاح كاذب: نعرض النص للنسخ اليدوي
+      setManualText(text);
+      setMsg({ kind: 'error', text: 'تعذّر النسخ التلقائي — انسخ نص الطلبية يدوياً من المربع أدناه.' });
+    }
   };
 
   const downloadCsv = () => {
-    const csv = purchaseDraftToCsv(draftLines, currency);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `مسودة_طلب_شراء_${draft.generatedAt}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-    setMsg('تم تنزيل ملف CSV لمسودة الطلبية.');
+    try {
+      const csv = purchaseDraftToCsv(draftLines, currency);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `مسودة_طلب_شراء_${draft.generatedAt}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setMsg({ kind: 'ok', text: 'بدأ تنزيل ملف CSV لمسودة الطلبية.' });
+    } catch {
+      setMsg({ kind: 'error', text: 'تعذّر تنزيل ملف CSV — جرّب نسخ الواتساب أو الطباعة.' });
+    }
   };
 
   return (
@@ -147,10 +235,15 @@ export const SmartAlertsPanel: React.FC<SmartAlertsPanelProps> = ({
           {/* ملخص سريع */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200">
-              <span className="font-bold text-rose-800 block">منتهي / نافد</span>
+              <span className="font-bold text-rose-800 block">منتهي / تالف التاريخ / نافد</span>
               <span className="text-lg font-black font-mono text-rose-900">
-                {summary.byKind.expired + summary.byKind.out_of_stock}
+                {summary.byKind.expired + summary.byKind.invalid_date + summary.byKind.out_of_stock}
               </span>
+              {(summary.expiredValue > 0 || summary.invalidDateValue > 0) && (
+                <span className="block text-[11px] text-rose-700">
+                  منتهي: {summary.expiredValue.toFixed(2)} · تالف: {summary.invalidDateValue.toFixed(2)} {currency}
+                </span>
+              )}
             </div>
             <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200">
               <span className="font-bold text-amber-800 block">ينتهي خلال 30 / 60 / 90 يوم</span>
@@ -159,7 +252,7 @@ export const SmartAlertsPanel: React.FC<SmartAlertsPanelProps> = ({
                 {summary.expiryWindows.within90}
               </span>
               <span className="block text-[11px] text-amber-700">
-                قيمة معرّضة: {summary.expiryValueAtRisk.toFixed(2)} {currency}
+                قيمة قرب الانتهاء: {summary.expiryValueAtRisk.toFixed(2)} {currency}
               </span>
             </div>
             <div className="p-3 rounded-2xl bg-orange-50 border border-orange-200">
@@ -208,13 +301,24 @@ export const SmartAlertsPanel: React.FC<SmartAlertsPanelProps> = ({
               </label>
               <input
                 id="alerts-period"
-                type="number"
-                min={7}
-                value={period}
-                onChange={e => setPeriod(Math.max(7, parseInt(e.target.value, 10) || 30))}
+                type="text"
+                inputMode="numeric"
+                value={periodText}
+                onChange={e => setPeriodText(e.target.value)}
+                onBlur={commitPeriod}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                }}
+                aria-invalid={!!periodError}
+                aria-describedby={periodError ? 'alerts-period-error' : undefined}
                 className="w-20 p-1.5 rounded-lg border border-slate-300 font-mono font-black text-center"
               />
             </span>
+            {periodError && (
+              <span id="alerts-period-error" role="alert" className="w-full text-[11px] font-black text-rose-700">
+                {periodError} القيمة الحالية {period} يوماً لم تتغيّر.
+              </span>
+            )}
           </div>
 
           {/* قائمة التنبيهات */}
@@ -265,14 +369,25 @@ export const SmartAlertsPanel: React.FC<SmartAlertsPanelProps> = ({
                 </label>
                 <input
                   id="draft-cover"
-                  type="number"
-                  min={7}
-                  value={cover}
-                  onChange={e => setCover(Math.max(7, parseInt(e.target.value, 10) || 30))}
+                  type="text"
+                  inputMode="numeric"
+                  value={coverText}
+                  onChange={e => setCoverText(e.target.value)}
+                  onBlur={commitCover}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                  }}
+                  aria-invalid={!!coverError}
+                  aria-describedby={coverError ? 'draft-cover-error' : undefined}
                   className="w-20 p-1.5 rounded-lg border border-slate-300 font-mono font-black text-center"
                 />
               </span>
             </div>
+            {coverError && (
+              <p id="draft-cover-error" role="alert" className="text-[11px] font-black text-rose-700">
+                {coverError} القيمة الحالية {cover} يوماً لم تتغيّر.
+              </p>
+            )}
             <p className="text-[11px] text-slate-500 flex items-start gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-600" />
               الكميات مقترحة من مبيعاتك الفعلية والحد الأدنى — راجعها وعدّلها قبل الإرسال (صفر = استبعاد
@@ -310,18 +425,23 @@ export const SmartAlertsPanel: React.FC<SmartAlertsPanelProps> = ({
                         <td className="p-2 font-mono">{l.coverDays ?? '—'}</td>
                         <td className="p-2">
                           <input
-                            type="number"
-                            min={0}
-                            value={l.suggestedQty}
-                            onChange={e =>
-                              setQtyOverride({
-                                ...qtyOverride,
-                                [l.medicineId]: Math.max(0, parseInt(e.target.value, 10) || 0),
-                              })
-                            }
+                            type="text"
+                            inputMode="numeric"
+                            value={qtyText[l.medicineId] ?? String(l.suggestedQty)}
+                            onChange={e => setQtyText({ ...qtyText, [l.medicineId]: e.target.value })}
+                            onBlur={() => commitQty(l.medicineId)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                            }}
+                            aria-invalid={!!qtyError[l.medicineId]}
                             className="w-20 p-1.5 rounded-lg border border-slate-400 text-center font-mono font-black"
                             aria-label={`الكمية المطلوبة ${l.medicineName}`}
                           />
+                          {qtyError[l.medicineId] && (
+                            <span role="alert" className="block text-[10px] font-black text-rose-700 mt-1">
+                              {qtyError[l.medicineId]}
+                            </span>
+                          )}
                         </td>
                         <td className="p-2 font-mono font-bold">
                           {l.estimatedCost.toFixed(2)} {currency}
@@ -364,9 +484,26 @@ export const SmartAlertsPanel: React.FC<SmartAlertsPanelProps> = ({
               </div>
             </div>
             {msg && (
-              <div role="status" className="p-3 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 font-black">
-                {msg}
+              <div
+                role="status"
+                className={`p-3 rounded-xl border font-black ${
+                  msg.kind === 'ok'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    : 'bg-rose-50 border-rose-300 text-rose-900'
+                }`}
+              >
+                {msg.text}
               </div>
+            )}
+            {manualText && (
+              <textarea
+                readOnly
+                value={manualText}
+                rows={8}
+                onFocus={e => e.target.select()}
+                aria-label="نص الطلبية للنسخ اليدوي"
+                className="w-full p-3 rounded-xl border border-slate-300 bg-slate-50 font-bold"
+              />
             )}
           </div>
         </div>

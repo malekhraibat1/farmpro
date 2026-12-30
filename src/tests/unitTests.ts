@@ -40,7 +40,7 @@ import {
   validateShiftCash,
 } from '../services/coreService';
 import { lockSecondsRemaining, recordFailure, resetThrottle } from '../services/throttle';
-import type { Medicine, Entity, InvoiceItem, SaleInvoice } from '../types';
+import type { Medicine, Entity, InvoiceItem, SaleInvoice, StockMovement } from '../types';
 import {
   normalizeMedicine,
   recomputeAggregates,
@@ -94,6 +94,22 @@ import {
   validateSupabaseConfig,
 } from '../services/syncGuards';
 import type { AppSettings, SyncTombstone } from '../types';
+import {
+  applyDraftOverrides,
+  buildPurchaseDraft,
+  computeAlerts,
+  draftTotal,
+  expiryDaysLeft,
+  effectiveStock,
+  jerusalemDateString,
+  parseDaysInput,
+  parseQtyInput,
+  purchaseDraftToCsv,
+  purchaseDraftToWhatsAppText,
+  salesRateByMedicine,
+  summarizeAlerts,
+  tryCopyText,
+} from '../services/alertsService';
 
 export async function runAllTests(): Promise<{ passed: number; failed: number; results: string[] }> {
   let passed = 0;
@@ -304,7 +320,7 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   assert(validateSale({ items: [mkItem(11)], medicines: meds, totals: computeTotals([mkItem(11)], 0, 0), discountInput: 0, paid: 115.5 }).some(e => e.includes('أكبر من المتوفر')), 'رفض بيع كمية أكبر من المخزون');
   const expiredMeds = [mkMed({ expiryDate: '2020-01-01' })];
   assert(validateSale({ items: [mkItem(1)], medicines: expiredMeds, totals: computeTotals([mkItem(1)], 0, 0), discountInput: 0, paid: 10.5 }).some(e => e.includes('منتهي الصلاحية')), 'رفض بيع دواء منتهي الصلاحية');
-  assert(isMedExpired('2020-01-01') && !isMedExpired('2099-01-01') && !isMedExpired(undefined), 'دالة فحص انتهاء الصلاحية');
+  assert(isMedExpired('2020-01-01') && !isMedExpired('2099-01-01') && isMedExpired(undefined), 'دالة فحص انتهاء الصلاحية: بلا تاريخ = معزول كالمنتهي لا يُصرف');
   assert(validateSale({ items: [mkItem(2)], medicines: meds, totals: okTotals, discountInput: 0, paid: 5, entity: null }).some(e => e.includes('دين')), 'رفض الدين على زبون نقدي (بدون حساب)');
   assert(validateSale({ items: [mkItem(2)], medicines: meds, totals: okTotals, discountInput: 0, paid: 0, entity: mkEntity() }).length === 0, 'قبول البيع الآجل لحساب مسجَّل ضمن الحد');
   assert(validateSale({ items: [mkItem(2)], medicines: meds, totals: okTotals, discountInput: 0, paid: 0, entity: mkEntity({ creditLimit: 10 }) }).some(e => e.includes('الحد الائتماني')), 'رفض البيع الآجل الذي يتجاوز الحد الائتماني');
@@ -702,11 +718,11 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   const tie2 = mergeRecords([rec('a', 'ب', '2026-01-01T10:00:00.000Z')], [rec('a', 'أ', '2026-01-01T10:00:00.000Z')]);
   assert(tie1.merged[0].name === tie2.merged[0].name, 'كسر التعادل حتمي: الجهازان يصلان للنتيجة نفسها');
   // سجل قديم بلا طابع: يُستنتج وقته من تاريخه ولا يتغلب على تعديل أحدث، ولا يُحذف إن كان وحده
-  const legacy = mergeRecords([{ id: 'a', name: 'قديم', date: '2025-06-01' }], [rec('a', 'معدَّل', '2026-01-01T10:00:00.000Z')]);
-  assert(legacy.merged[0].name === 'معدَّل', 'السجل القديم بلا updatedAt لا يتغلب على تعديل أحدث');
-  const legacyOnly = mergeRecords([{ id: 'x', name: 'وحيد قديم' }], []);
+  const legacyMerge = mergeRecords([{ id: 'a', name: 'قديم', date: '2025-06-01' }], [rec('a', 'معدَّل', '2026-01-01T10:00:00.000Z')]);
+  assert(legacyMerge.merged[0].name === 'معدَّل', 'السجل القديم بلا updatedAt لا يتغلب على تعديل أحدث');
+  const legacyOnly = mergeRecords([{ id: 'x', name: 'وحيد قديم' } as { id: string; name: string; updatedAt?: string }], []);
   assert(legacyOnly.merged.length === 1 && !!legacyOnly.merged[0].updatedAt, 'السجل القديم الوحيد يبقى ويُختم عند الدمج');
-  assert(ensureSyncMeta([{ id: 'y', name: 'ن', date: '2025-01-02' }])[0].updatedAt?.startsWith('2025-01-02') === true, 'ensureSyncMeta يستنتج الطابع من تاريخ السجل');
+  assert(ensureSyncMeta([{ id: 'y', name: 'ن', date: '2025-01-02' } as { id: string; name: string; date: string; updatedAt?: string }])[0].updatedAt?.startsWith('2025-01-02') === true, 'ensureSyncMeta يستنتج الطابع من تاريخ السجل');
   assert(stampRecord(rec('a', 'ن', '2026-01-01T10:00:00.000Z', 4), '2026-01-02T10:00:00.000Z').version === 5, 'الختم يزيد الإصدار');
 
   results.push('\n[S2] شواهد الحذف بين الأجهزة:');
@@ -768,10 +784,16 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   );
   assert(thirdDevice.merged[0].name === 'تعديل جهاز ثالث', 'نسخة واردة أقدم لا تتغلب على تعديل جهاز ثالث أحدث');
   AppStorage.saveEntities([], 'unit_test_sync_p0', { trackDeletions: false, preserveStamps: true });
-  const future = mergeRecords(
+  // القصّ يحدث عند الاستلام ويُحفظ، ثم تعديل حقيقي بعده يفوز عليه
+  const receivedFuture = mergeRecords(
+    [],
     [rec('a', 'مستقبلي مسموم', '2099-01-01T00:00:00.000Z', 99)],
-    [rec('a', 'تعديل حقيقي لاحق', '2026-02-01T11:00:00.000Z', 3)],
     p0Now
+  ).merged;
+  const future = mergeRecords(
+    receivedFuture,
+    [rec('a', 'تعديل حقيقي لاحق', '2026-02-01T11:00:00.000Z', 3)],
+    Date.parse('2026-02-01T11:05:00.000Z')
   );
   assert(
     future.merged[0].name === 'تعديل حقيقي لاحق',
@@ -873,8 +895,11 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
       reconciledMed.inconsistencies === 0,
     'كمية الدواء تُشتق من حركتي البيع معاً (8-2-1=5) في التشغيلات'
   );
+  // بيعان دون إنترنت: 8 - 6 محلياً (بقي 2) و8 - 5 بعيداً (بقي 3)
+  const oversoldLocal = [{ ...medBase, stockQuantity: 2, batches: [{ ...medBase.batches![0], quantity: 2 }], updatedAt: '2026-01-02T10:00:00.000Z', version: 2 }];
+  const oversoldRemote = [{ ...medBase, stockQuantity: 3, batches: [{ ...medBase.batches![0], quantity: 3 }], updatedAt: '2026-01-02T11:00:00.000Z', version: 2 }];
   const oversold = reconcileMedicineStock(
-    localMed as any, remoteMed as any, remoteMed as any,
+    oversoldLocal as any, oversoldRemote as any, oversoldRemote as any,
     [mov('m1', -6)], [mov('m2', -5)], [mov('m1', -6), mov('m2', -5)]
   );
   assert(

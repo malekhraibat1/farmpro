@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { QRCodeDisplay } from './QRCodeDisplay';
 import { SupabaseService, SupabaseConfig, buildShareSyncParams } from '../services/supabaseService';
-import { Entity, Medicine, SaleInvoice, FinancialTransaction, Expense, AppSettings } from '../types';
+import { Entity, Medicine, SaleInvoice, FinancialTransaction, Expense, AppSettings, PurchaseInvoice, StockMovement, Shift } from '../types';
 
 interface DeviceSyncModalProps {
   isOpen: boolean;
@@ -38,7 +38,11 @@ interface DeviceSyncModalProps {
     sales: SaleInvoice[];
     transactions: FinancialTransaction[];
     expenses: Expense[];
-  }) => void;
+    purchases?: PurchaseInvoice[];
+    movements?: StockMovement[];
+    shifts?: Shift[];
+    settings?: AppSettings;
+  }, instanceId?: string) => void;
   onOpenSupabaseConfig: () => void;
 }
 

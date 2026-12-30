@@ -1,14 +1,16 @@
 import { runAllTests } from './unitTests';
 import { runPharmacyInstanceManagerUtilsTests } from './pharmacyInstanceManagerUtilsTests';
 import { runCssClarityTests } from './cssClarityTests';
+import { runLicenseTests } from './licenseTests';
 
 async function main() {
   console.log('تشغيل اختبارات الأمان لنظام FarmPro...\n');
   const res = await runAllTests();
   const extra = runPharmacyInstanceManagerUtilsTests();
   const cssRes = runCssClarityTests();
-  [...res.results, ...extra.results, ...cssRes.results].forEach(line => console.log(line));
-  const failed = res.failed + extra.failed + cssRes.failed;
+  const licRes = runLicenseTests();
+  [...res.results, ...extra.results, ...cssRes.results, ...licRes.results].forEach(line => console.log(line));
+  const failed = res.failed + extra.failed + cssRes.failed + licRes.failed;
   if (failed > 0) {
     console.error(`\nفشل ${failed} اختبار!`);
     process.exit(1);

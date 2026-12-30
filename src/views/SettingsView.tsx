@@ -31,6 +31,7 @@ import { CryptoService } from '../services/cryptoService';
 import { localDateString } from '../services/saleService';
 import { AppStorage, flushStorage } from '../services/storage';
 import { SystemInfoPanel } from '../components/SystemInfoPanel';
+import { SubscriptionPanel } from '../components/SubscriptionPanel';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -583,6 +584,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </form>
 
           {/* Backup & Restore Panel */}
+                    <SubscriptionPanel settings={settings} />
+
           <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 space-y-4">
             <div className="border-b border-slate-100 pb-3">
               <h3 className="text-base font-black text-slate-800 flex items-center gap-2">

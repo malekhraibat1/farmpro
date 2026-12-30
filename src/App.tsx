@@ -68,6 +68,10 @@ import {
   validateShiftCash,
 } from './services/coreService';
 import { AuditService } from './services/auditService';
+import {
+  cacheVerifiedLicense, evaluateLicense, evaluateOffline, getOrCreateDeviceId,
+  readCachedLicense, type LicenseEvaluation,
+} from './services/licenseService';
 import { AlertCircle, Key, Sparkles, CheckCircle2, AlertTriangle } from 'lucide-react';
 
 // تحميل كسول: هذه الشاشات والنوافذ لا تُحمَّل إلا عند فتحها (يقلل حجم التحميل الأول)
@@ -127,6 +131,34 @@ export default function App() {
   const [isInstanceUnlocked, setIsInstanceUnlocked] = useState<boolean>(() =>
     InstanceService.isInstanceAuthenticated(InstanceService.getActiveInstanceId())
   );
+
+  // اشتراك خادمي متعدد الصيدليات: الخادم مرجع عند الربط، والمحلي
+  // للنسخ القائمة. لا قفل مفاجئ: سماح بعد الانتهاء ودون إنترنت.
+  const [serverLicenseEval, setServerLicenseEval] = useState<LicenseEvaluation | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const instanceId = InstanceService.getActiveInstanceId();
+      try {
+        const lic = await SupabaseService.checkServerLicense();
+        if (cancelled) return;
+        if (lic) {
+          cacheVerifiedLicense(instanceId, lic);
+          const reg = await SupabaseService.registerLicenseDevice(getOrCreateDeviceId(instanceId));
+          if (!cancelled) {
+            setServerLicenseEval(
+              evaluateLicense(lic, { thisDeviceRegistered: reg === 'registered' || reg === 'exists' })
+            );
+          }
+        } else {
+          setServerLicenseEval(evaluateOffline(readCachedLicense(instanceId)));
+        }
+      } catch {
+        if (!cancelled) setServerLicenseEval(evaluateOffline(readCachedLicense(instanceId)));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   // Switch active pharmacy workspace instance
   const handleSwitchInstance = useCallback((newInstanceId: string) => {
@@ -1251,8 +1283,25 @@ export default function App() {
         onOpenSupabaseSync={() => setShowSupabaseModal(true)}
       />
 
+      {/* تنبيه اشتراك خادمي: سماح/قرب انتهاء/انتهاء/إيقاف/حد أجهزة */}
+      {serverLicenseEval &&
+        !['local', 'active'].includes(serverLicenseEval.state) &&
+        currentTab !== 'super_admin' && (
+          <div className={`px-4 py-2 text-xs flex items-center justify-between shadow-xs border-b z-20 ${
+            serverLicenseEval.canWork
+              ? 'bg-amber-600 text-white border-amber-700'
+              : 'bg-rose-700 text-white border-rose-800'
+          }`}>
+            <div className="flex items-center gap-2 font-bold">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{serverLicenseEval.messageAr}</span>
+            </div>
+            <span className="font-bold shrink-0">الإعدادات ← اشتراك الصيدلية</span>
+          </div>
+        )}
+
       {/* License Expiration Banner if expired and not in Super Admin view */}
-      {isLicenseExpired && currentTab !== 'super_admin' && (
+      {isLicenseExpired && (!serverLicenseEval || serverLicenseEval.state === 'local') && currentTab !== 'super_admin' && (
         <div className="bg-rose-700 text-white px-4 py-2 text-xs flex items-center justify-between shadow-xs border-b border-rose-800 z-20">
           <div className="flex items-center gap-2 font-bold">
             <AlertCircle className="w-4 h-4 shrink-0" />

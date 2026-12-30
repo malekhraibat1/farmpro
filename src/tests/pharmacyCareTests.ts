@@ -99,8 +99,8 @@ export function runPharmacyCareTests(assert: (condition: boolean, testName: stri
     claim({ status: 'rejected' }),
     claim({ status: 'draft' }),
   ]);
-  assert(sum.outstanding === 130 && sum.paidTotal === 80 && sum.rejectedCount === 1 && sum.draftCount === 1,
-    'ملخص المطالبات: مستحق (80 + 50) ومدفوع ومرفوض ومسودة');
+  assert(sum.outstanding === 130 && sum.paidTotal === 110 && sum.rejectedCount === 1 && sum.draftCount === 1,
+    'ملخص المطالبات: مستحق (80 + 50) ومدفوع (30 جزئي + 80 كامل) ومرفوض ومسودة');
   assert(claimsToCsv([claim({ patientName: 'أ,ب' })]).includes('"أ,ب"'), 'CSV يهرب الفواصل داخل الأسماء');
 
   // التوصيل

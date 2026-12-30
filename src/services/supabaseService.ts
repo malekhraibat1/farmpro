@@ -17,6 +17,7 @@ import {
   projectRefFromUrl, resolveServerRole, validateSupabaseConfig,
 } from './syncGuards';
 import { InstanceService } from './instanceService';
+import { normalizeServerLicense, type ServerLicense } from './licenseService';
 import { normalizeMedicines } from './inventoryService';
 
 const SUPABASE_CONFIG_KEY = 'pharma_supabase_config_v1';
@@ -360,12 +361,35 @@ CREATE TABLE IF NOT EXISTS pharmacy_members (
 CREATE TABLE IF NOT EXISTS licenses (
   owner_id UUID NOT NULL,
   plan TEXT NOT NULL DEFAULT 'trial',
+  status TEXT NOT NULL DEFAULT 'trial' CHECK (status IN ('trial','active','expired','suspended')),
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   starts_at TIMESTAMPTZ DEFAULT NOW(),
   expires_at TIMESTAMPTZ,
+  max_devices INTEGER NOT NULL DEFAULT 3 CHECK (max_devices > 0),
+  max_users INTEGER NOT NULL DEFAULT 5 CHECK (max_users > 0),
+  grace_days INTEGER NOT NULL DEFAULT 14 CHECK (grace_days >= 0),
   notes TEXT,
   updated_at TIMESTAMPTZ DEFAULT NOW(),
   PRIMARY KEY (owner_id)
+);
+-- ترقية تراخيص قائمة من مخطط أقدم (آمن لإعادة التشغيل، بلا فقدان)
+ALTER TABLE licenses ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'trial';
+ALTER TABLE licenses ADD COLUMN IF NOT EXISTS max_devices INTEGER NOT NULL DEFAULT 3;
+ALTER TABLE licenses ADD COLUMN IF NOT EXISTS max_users INTEGER NOT NULL DEFAULT 5;
+ALTER TABLE licenses ADD COLUMN IF NOT EXISTS grace_days INTEGER NOT NULL DEFAULT 14;
+UPDATE licenses SET status = CASE WHEN is_active = FALSE THEN 'suspended'
+  WHEN plan = 'trial' THEN 'trial' ELSE 'active' END
+  WHERE status IS NULL OR status = '';
+
+-- أجهزة الصيدلية المسجلة على اشتراكها: العميل يسجّل جهازه فقط،
+-- والحد يُفرض بمشغّل خادمي فلا يتجاوزه عميل معدّل.
+CREATE TABLE IF NOT EXISTS license_devices (
+  owner_id UUID NOT NULL,
+  device_id TEXT NOT NULL,
+  label TEXT,
+  first_seen_at TIMESTAMPTZ DEFAULT NOW(),
+  last_seen_at TIMESTAMPTZ DEFAULT NOW(),
+  PRIMARY KEY (owner_id, device_id)
 );
 
 -- 14. ترقية جداول الإصدار 2: أعمدة المزامنة إن غابت
@@ -412,6 +436,7 @@ ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_tombstones ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pharmacy_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE licenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE license_devices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE entities FORCE ROW LEVEL SECURITY;
 ALTER TABLE medicines FORCE ROW LEVEL SECURITY;
 ALTER TABLE sales FORCE ROW LEVEL SECURITY;
@@ -425,18 +450,19 @@ ALTER TABLE audit_log FORCE ROW LEVEL SECURITY;
 ALTER TABLE sync_tombstones FORCE ROW LEVEL SECURITY;
 ALTER TABLE pharmacy_members FORCE ROW LEVEL SECURITY;
 ALTER TABLE licenses FORCE ROW LEVEL SECURITY;
+ALTER TABLE license_devices FORCE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE entities, medicines, sales, financial_transactions, expenses,
   pharmacy_settings, purchase_invoices, stock_movements, shifts, audit_log,
-  sync_tombstones, pharmacy_members, licenses FROM anon;
+  sync_tombstones, pharmacy_members, licenses, license_devices FROM anon;
 REVOKE ALL ON TABLE entities, medicines, sales, financial_transactions, expenses,
   pharmacy_settings, purchase_invoices, stock_movements, shifts, audit_log,
-  sync_tombstones, pharmacy_members, licenses FROM PUBLIC;
+  sync_tombstones, pharmacy_members, licenses, license_devices FROM PUBLIC;
 -- تصفير منح authenticated القديمة قبل إعادة منح الحد الأدنى، حتى لا
 -- تبقى صلاحية كتابة قديمة على الحركات/التدقيق/الترخيص من مخطط سابق.
 REVOKE ALL ON TABLE entities, medicines, sales, financial_transactions, expenses,
   pharmacy_settings, purchase_invoices, stock_movements, shifts, audit_log,
-  sync_tombstones, pharmacy_members, licenses FROM authenticated;
+  sync_tombstones, pharmacy_members, licenses, license_devices FROM authenticated;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE entities, medicines, sales,
   financial_transactions, expenses, pharmacy_settings, purchase_invoices,
@@ -448,6 +474,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE pharmacy_members TO authenticated;
 -- الترخيص: قراءة فقط للعميل
 REVOKE INSERT, UPDATE, DELETE ON TABLE licenses FROM authenticated;
 GRANT SELECT ON TABLE licenses TO authenticated;
+-- الأجهزة: تسجيل/تحديث جهازك وقراءة أجهزة صيدليتك، بلا حذف لأجهزة غيرك
+GRANT SELECT, INSERT, UPDATE ON TABLE license_devices TO authenticated;
+REVOKE DELETE ON TABLE license_devices FROM authenticated;
 
 -- 17. سياسات مالك-فقط: كل مستخدم يرى ويعدّل صفوفه فقط
 -- تحذير مقصود وموثق: تُسقَط كل السياسات الموجودة على جداول فارما برو
@@ -463,7 +492,7 @@ BEGIN
     WHERE schemaname = 'public'
       AND tablename IN ('entities','medicines','sales','financial_transactions','expenses',
         'pharmacy_settings','purchase_invoices','stock_movements','shifts','audit_log',
-        'sync_tombstones','pharmacy_members','licenses')
+        'sync_tombstones','pharmacy_members','licenses','license_devices')
   LOOP
     EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', pol.policyname, pol.tablename);
   END LOOP;
@@ -486,6 +515,8 @@ DROP POLICY IF EXISTS "owner_insert" ON audit_log;
 DROP POLICY IF EXISTS "members_select" ON pharmacy_members;
 DROP POLICY IF EXISTS "members_manage" ON pharmacy_members;
 DROP POLICY IF EXISTS "licenses_select" ON licenses;
+DROP POLICY IF EXISTS "license_devices_select" ON license_devices;
+DROP POLICY IF EXISTS "license_devices_write" ON license_devices;
 
 CREATE POLICY "owner_all" ON entities FOR ALL TO authenticated USING (owner_id = auth.uid()) WITH CHECK (owner_id = auth.uid());
 CREATE POLICY "owner_all" ON medicines FOR ALL TO authenticated USING (owner_id = auth.uid()) WITH CHECK (owner_id = auth.uid());
@@ -507,6 +538,14 @@ CREATE POLICY "members_manage" ON pharmacy_members FOR ALL TO authenticated
 CREATE POLICY "licenses_select" ON licenses FOR SELECT TO authenticated
   USING (owner_id = auth.uid()
     OR EXISTS (SELECT 1 FROM pharmacy_members m WHERE m.owner_id = licenses.owner_id AND m.user_id = auth.uid()));
+CREATE POLICY "license_devices_select" ON license_devices FOR SELECT TO authenticated
+  USING (owner_id = auth.uid()
+    OR EXISTS (SELECT 1 FROM pharmacy_members m WHERE m.owner_id = license_devices.owner_id AND m.user_id = auth.uid()));
+CREATE POLICY "license_devices_write" ON license_devices FOR ALL TO authenticated
+  USING (owner_id = auth.uid()
+    OR EXISTS (SELECT 1 FROM pharmacy_members m WHERE m.owner_id = license_devices.owner_id AND m.user_id = auth.uid()))
+  WITH CHECK (owner_id = auth.uid()
+    OR EXISTS (SELECT 1 FROM pharmacy_members m WHERE m.owner_id = license_devices.owner_id AND m.user_id = auth.uid()));
 
 -- 18. حماية الطوابع من المستقبل ومن الكتابة فوق الأحدث:
 -- طابع أبعد من 5 دقائق في المستقبل يُقصّ لوقت الخادم فلا يفوز للأبد
@@ -585,6 +624,51 @@ SELECT DISTINCT owner_id, owner_id, 'admin' FROM (
 ) owners
 ON CONFLICT (owner_id, user_id) DO NOTHING;
 
+-- 18ب. فرض حد الأجهزة خادمياً + دالة تحقق اشتراك واحدة للعميل.
+-- التفعيل/التجديد/الإيقاف من لوحة Supabase أو service_role فقط؛
+-- العميل لا يكتب في licenses أبداً (لا سياسة كتابة ولا منح).
+CREATE OR REPLACE FUNCTION public.farmpro_guard_device_limit()
+RETURNS trigger LANGUAGE plpgsql AS $fn$
+DECLARE lim INTEGER; cnt INTEGER;
+BEGIN
+  SELECT max_devices INTO lim FROM licenses WHERE owner_id = NEW.owner_id;
+  IF lim IS NULL THEN RETURN NEW; END IF; -- بلا ترخيص خادمي بعد: لا قفل
+  IF EXISTS (SELECT 1 FROM license_devices WHERE owner_id = NEW.owner_id AND device_id = NEW.device_id) THEN
+    RETURN NEW;
+  END IF;
+  SELECT COUNT(*) INTO cnt FROM license_devices WHERE owner_id = NEW.owner_id;
+  IF cnt >= lim THEN
+    RAISE EXCEPTION 'device_limit_reached' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$fn$;
+DROP TRIGGER IF EXISTS farmpro_guard_device_limit ON license_devices;
+CREATE TRIGGER farmpro_guard_device_limit BEFORE INSERT ON license_devices
+  FOR EACH ROW EXECUTE FUNCTION public.farmpro_guard_device_limit();
+
+CREATE OR REPLACE FUNCTION public.farmpro_check_my_license()
+RETURNS TABLE (
+  owner_id UUID, plan TEXT, status TEXT, is_active BOOLEAN,
+  starts_at TIMESTAMPTZ, expires_at TIMESTAMPTZ,
+  max_devices INTEGER, max_users INTEGER, grace_days INTEGER,
+  device_count BIGINT, user_count BIGINT
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $fn$
+  SELECT l.owner_id, l.plan, l.status, l.is_active, l.starts_at, l.expires_at,
+    l.max_devices, l.max_users, l.grace_days,
+    (SELECT COUNT(*) FROM license_devices d WHERE d.owner_id = l.owner_id),
+    (SELECT COUNT(*) FROM pharmacy_members m WHERE m.owner_id = l.owner_id)
+  FROM licenses l
+  WHERE l.owner_id = auth.uid()
+     OR EXISTS (SELECT 1 FROM pharmacy_members m
+                WHERE m.owner_id = l.owner_id AND m.user_id = auth.uid())
+  ORDER BY (l.owner_id = auth.uid()) DESC
+  LIMIT 1;
+$fn$;
+REVOKE ALL ON FUNCTION public.farmpro_check_my_license() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.farmpro_check_my_license() TO authenticated;
+
 -- 19. فهارس للأداء
 CREATE INDEX IF NOT EXISTS idx_sales_owner_created ON sales (owner_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sales_owner_invoice ON sales (owner_id, invoice_number);
@@ -595,6 +679,7 @@ CREATE INDEX IF NOT EXISTS idx_purchases_owner_date ON purchase_invoices (owner_
 CREATE INDEX IF NOT EXISTS idx_movements_owner_medicine ON stock_movements (owner_id, medicine_id);
 CREATE INDEX IF NOT EXISTS idx_shifts_owner_opened ON shifts (owner_id, opened_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_owner_date ON audit_log (owner_id, date DESC);
+CREATE INDEX IF NOT EXISTS idx_license_devices_owner ON license_devices (owner_id);
 `;
 
 /** ترقية صريحة من الإصدار 2 إلى 3 (نفس سكربت المخطط، آمن لإعادة التشغيل) */
@@ -1904,39 +1989,74 @@ export class SupabaseService {
   }
 
   /**
-   * فحص الترخيص الخادمي من جدول licenses (قراءة فقط للعميل؛
-   * التفعيل من لوحة Supabase أو service_role حصراً).
-   * يعيد null إن لم يُهيَّأ ترخيص خادمي بعد، فيبقى الترخيص المحلي
-   * هو المرجع ولا يُقفل البرنامج على المستخدم فجأة.
+   * فحص الترخيص الخادمي (قراءة فقط للعميل؛ التفعيل/التجديد من لوحة
+   * Supabase أو service_role حصراً). يفضّل دالة farmpro_check_my_license
+   * (حالة وحدود وعدّادات أجهزة/مستخدمين)، ويرجع لقراءة licenses مباشرة
+   * في المشاريع التي لم تُشغّل المخطط المحدّث بعد. يعيد null إن لم
+   * يُهيَّأ ترخيص خادمي، فيبقى الترخيص المحلي مرجع النسخ القائمة.
    */
-  static async checkServerLicense(): Promise<{
-    plan: string;
-    isActive: boolean;
-    expiresAt: string | null;
-    isExpired: boolean;
-  } | null> {
+  static async checkServerLicense(): Promise<ServerLicense | null> {
     const client = this.getClient();
     if (!client) return null;
     const uid = await this.getOwnerId();
     if (!uid) return null;
     try {
-      // RLS يحدّ النتيجة بترخيص المالك أو الصيدلية التي هو عضو فيها
+      const rpc = await client.rpc('farmpro_check_my_license');
+      if (!rpc.error && Array.isArray(rpc.data) && rpc.data.length > 0) {
+        return normalizeServerLicense(rpc.data[0]);
+      }
       const { data, error } = await client
         .from('licenses')
-        .select('owner_id, plan, is_active, expires_at')
+        .select('owner_id, plan, status, is_active, starts_at, expires_at, max_devices, max_users, grace_days')
         .limit(5);
       if (error || !data || data.length === 0) return null;
       const own = data.find((r: any) => r.owner_id === uid) || data[0];
-      const row = own;
-      const expiresAt: string | null = row.expires_at || null;
-      return {
-        plan: row.plan || 'trial',
-        isActive: !!row.is_active,
-        expiresAt,
-        isExpired: !!expiresAt && new Date(expiresAt).getTime() < Date.now(),
-      };
+      return normalizeServerLicense(own);
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * تسجيل هذا الجهاز على اشتراك الصيدلية (الحد يُفرض خادمياً بمشغّل).
+   * يعيد registered/exists/limit/unavailable دون كسر العمل عند الفشل.
+   */
+  static async registerLicenseDevice(
+    deviceId: string,
+    label?: string
+  ): Promise<'registered' | 'exists' | 'limit' | 'unavailable'> {
+    const client = this.getClient();
+    if (!client || !deviceId) return 'unavailable';
+    const uid = await this.getOwnerId();
+    if (!uid) return 'unavailable';
+    try {
+      const lic = await this.checkServerLicense();
+      const ownerId = lic?.ownerId || uid;
+      const existing = await client
+        .from('license_devices')
+        .select('device_id')
+        .eq('owner_id', ownerId)
+        .eq('device_id', deviceId)
+        .limit(1);
+      if (!existing.error && existing.data && existing.data.length > 0) {
+        await client
+          .from('license_devices')
+          .update({ last_seen_at: new Date().toISOString() })
+          .eq('owner_id', ownerId)
+          .eq('device_id', deviceId);
+        return 'exists';
+      }
+      const { error } = await client.from('license_devices').insert({
+        owner_id: ownerId,
+        device_id: deviceId,
+        label: label || 'جهاز صيدلية',
+      });
+      if (error) {
+        return /device_limit/.test(error.message || '') ? 'limit' : 'unavailable';
+      }
+      return 'registered';
+    } catch {
+      return 'unavailable';
     }
   }
 

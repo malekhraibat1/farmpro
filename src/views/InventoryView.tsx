@@ -25,7 +25,8 @@ import { ValidationService } from '../services/validationService';
 import { MovementsModal, StocktakeModal, SupplierReturnModal, ReorderModal } from '../components/StockToolsModals';
 import { SmartAlertsPanel } from '../components/SmartAlertsPanel';
 import { inventoryValue, matchesQuery, normalizeMedicine, supportsRetail } from '../services/inventoryService';
-import { uid } from '../services/saleService';
+import { daysUntil, quarantinedLooseUnits, sellableLooseUnits } from '../services/inventoryService';
+import { isValidDateString, uid } from '../services/saleService';
 
 interface InventoryViewProps {
   medicines: Medicine[];
@@ -39,11 +40,11 @@ interface InventoryViewProps {
   entities: Entity[];
   sales: SaleInvoice[];
   onRemoveStock: (
-    items: { medicineId: string; batchId: string; packs: number }[],
+    items: { medicineId: string; batchId: string; packs: number; looseUnits?: number }[],
     kind: 'supplier_return' | 'write_off',
     opts: { entityId?: string; note?: string }
   ) => { ok: boolean; error?: string; value: number };
-  onStocktake: (counts: { medicineId: string; batchId: string; counted: number }[]) => number;
+  onStocktake: (counts: { medicineId: string; batchId: string; counted: number; loose?: boolean }[]) => number;
 }
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
@@ -211,12 +212,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         return;
       }
       for (const b of editBatches) {
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(b.expiryDate)) {
-          setValidationError('أدخل تاريخ انتهاء صالحاً لكل تشغيلة.');
+        if (!isValidDateString(b.expiryDate)) {
+          setValidationError('تاريخ انتهاء إحدى التشغيلات غير حقيقي: صحّح اليوم والشهر.');
           return;
         }
-        if ((parseInt(b.quantity) || 0) < 0 || (parseFloat(b.purchasePrice) || 0) < 0) {
-          setValidationError('الكمية وسعر الشراء في التشغيلات لا يمكن أن يكونا سالبين.');
+        const q = Number(b.quantity);
+        const pp = Number(b.purchasePrice);
+        if (!Number.isInteger(q) || q < 0 || !Number.isFinite(pp) || pp < 0) {
+          setValidationError('كمية التشغيلة عدد صحيح غير سالب وسعر شرائها رقم غير سالب.');
           return;
         }
       }
@@ -362,7 +365,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               const v = inventoryValue(medicines);
               return (
                 <span className="ms-auto px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800">
-                  قيمة المخزون: بالتكلفة <b className="font-mono">{v.cost.toFixed(2)}</b> · بسعر البيع <b className="font-mono">{v.retail.toFixed(2)}</b> {settings.currency}
+                  قيمة المخزون الصالح: بالتكلفة <b className="font-mono">{v.cost.toFixed(2)}</b> (منها سائب {v.looseCost.toFixed(2)}) · بسعر البيع <b className="font-mono">{v.retail.toFixed(2)}</b> {settings.currency}
+                  {v.expiredCost > 0 && <span className="text-rose-800 font-black"> · منتهٍ/تالف معزول بقيمة {v.expiredCost.toFixed(2)} لا يدخل القيمة</span>}
                 </span>
               );
             })()}
@@ -509,9 +513,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </tr>
               ) : (
                 filteredMedicines.map(med => {
-                  const expDate = new Date(med.expiryDate);
-                  const isExpired = expDate < now;
-                  const isNearExpiry = !isExpired && expDate <= ninetyDays;
+                  const daysLeft = daysUntil(med.expiryDate);
+                  const isExpired = daysLeft < 0;
+                  const isNearExpiry = !isExpired && daysLeft <= 90;
                   const isLowStock = med.stockQuantity <= med.minQuantity;
 
                   return (
@@ -566,8 +570,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               : 'bg-emerald-50 text-emerald-800'
                           }`}
                         >
-                          {med.expiryDate}
+                          {med.expiryDate}{daysLeft === -9999 ? ' (تاريخ تالف: معزول)' : isExpired ? ' (منتهي: معزول)' : ''}
                         </span>
+                        {(med.looseUnits || 0) > 0 && (
+                          <div className="mt-0.5 text-[11px] font-black text-indigo-900">
+                            سائب صالح {sellableLooseUnits(med)} {med.subUnitName || 'وحدة'}
+                            {quarantinedLooseUnits(med) > 0 && <span className="text-rose-800"> · معزول {quarantinedLooseUnits(med)}</span>}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 font-mono text-slate-700 text-xs">
                         {med.batchNumber}

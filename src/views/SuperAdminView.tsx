@@ -29,6 +29,9 @@ import {
   Laptop,
   MessageSquare,
 } from 'lucide-react';
+import { CryptoService } from '../services/cryptoService';
+import { stripSettingsSecrets } from '../services/coreService';
+import { isValidDateString, localDateString } from '../services/saleService';
 import {
   AppSettings,
   LicenseInfo,
@@ -89,8 +92,8 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   const [address, setAddress] = useState(settings.address);
   const [currency, setCurrency] = useState(settings.currency);
   const [taxRate, setTaxRate] = useState(settings.taxRate.toString());
-  const [pincode, setPincode] = useState(settings.pincode || '');
-  const [superAdminPin, setSuperAdminPin] = useState(settings.superAdminPin || '');
+  const [pincode, setPincode] = useState('');
+  const [superAdminPin, setSuperAdminPin] = useState('');
   const [infoSaved, setInfoSaved] = useState(false);
 
   // Provision New Pharmacy Copy Form
@@ -105,7 +108,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   const applyDuration = (days: number, plan: LicensePlan) => {
     const d = new Date();
     d.setDate(d.getDate() + days);
-    setExpiryDate(d.toISOString().split('T')[0]);
+    setExpiryDate(localDateString(d));
     setPlanType(plan);
     setIsActivated(true);
   };
@@ -127,11 +130,15 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   // Save Activation Settings
   const handleSaveActivation = (e: React.FormEvent) => {
     e.preventDefault();
+    if (planType !== 'lifetime' && !isValidDateString(expiryDate)) {
+      alert('تاريخ انتهاء الترخيص غير حقيقي: صحّح اليوم والشهر.');
+      return;
+    }
     const updatedLicense: LicenseInfo = {
       isActivated,
       licenseKey,
       planType,
-      startDate: settings.license?.startDate || new Date().toISOString().split('T')[0],
+      startDate: settings.license?.startDate || localDateString(),
       expiryDate,
       pharmacyName,
       clientName,
@@ -150,19 +157,46 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   };
 
   // Save Pharmacy Info
-  const handleSavePharmacyInfo = (e: React.FormEvent) => {
+  const handleSavePharmacyInfo = async (e: React.FormEvent) => {
     e.preventDefault();
-    onUpdateSettings({
+    const tax = parseFloat(taxRate);
+    if (!Number.isFinite(tax) || tax < 0 || tax > 100) {
+      alert('نسبة الضريبة يجب أن تكون رقماً بين 0 و100.');
+      return;
+    }
+    const next: AppSettings = {
       ...settings,
       pharmacyName: pharmacyName.trim(),
       ownerName: ownerName.trim(),
       phone: phone.trim(),
       address: address.trim(),
       currency: currency.trim(),
-      taxRate: parseFloat(taxRate) || 0,
-      pincode: (pincode || '').trim(),
-      superAdminPin: (superAdminPin || '').trim(),
-    });
+      taxRate: tax,
+      // لا PIN نصياً أبداً: ترحيل أي نصي قديم إلى تجزئة وحذفه
+      pincode: '',
+      superAdminPin: '',
+    };
+    const newPin = (pincode || '').trim();
+    if (newPin) {
+      if (!/^\d{4,8}$/.test(newPin)) { alert('رمز PIN المدير 4–8 أرقام.'); return; }
+      const h = await CryptoService.hashSecret(newPin);
+      next.pincodeHash = h.hash; next.pincodeSalt = h.salt;
+    } else if (settings.pincode && !settings.pincodeHash) {
+      const h = await CryptoService.hashSecret(settings.pincode);
+      next.pincodeHash = h.hash; next.pincodeSalt = h.salt;
+    }
+    const newSuperPin = (superAdminPin || '').trim();
+    if (newSuperPin) {
+      if (!/^\d{4,8}$/.test(newSuperPin)) { alert('رمز PIN السوبر أدمن 4–8 أرقام.'); return; }
+      const h = await CryptoService.hashSecret(newSuperPin);
+      next.superAdminPinHash = h.hash; next.superAdminPinSalt = h.salt;
+    } else if (settings.superAdminPin && !settings.superAdminPinHash) {
+      const h = await CryptoService.hashSecret(settings.superAdminPin);
+      next.superAdminPinHash = h.hash; next.superAdminPinSalt = h.salt;
+    }
+    onUpdateSettings(next);
+    setPincode('');
+    setSuperAdminPin('');
 
     setInfoSaved(true);
     setTimeout(() => setInfoSaved(false), 2500);
@@ -191,7 +225,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
 
     const exp = new Date();
     exp.setDate(exp.getDate() + daysToAdd);
-    const expDateStr = newPlanDuration === 'lifetime' ? '2099-12-31' : exp.toISOString().split('T')[0];
+    const expDateStr = newPlanDuration === 'lifetime' ? '2099-12-31' : localDateString(exp);
 
     const copyLicenseKey = `PHARMA-PRO-MALIK-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`;
 
@@ -202,7 +236,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       transactions: [],
       expenses: [],
       settings: {
-        ...settings,
+        ...stripSettingsSecrets(settings),
         pharmacyName: newPharmName.trim(),
         ownerName: newOwnerName.trim() || newPharmName.trim(),
         phone: newPhone.trim(),
@@ -211,7 +245,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
           isActivated: true,
           licenseKey: copyLicenseKey,
           planType: planName,
-          startDate: new Date().toISOString().split('T')[0],
+          startDate: localDateString(),
           expiryDate: expDateStr,
           pharmacyName: newPharmName.trim(),
           clientName: newOwnerName.trim() || newPharmName.trim(),

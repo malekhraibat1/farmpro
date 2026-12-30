@@ -664,7 +664,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
           <div className="flex items-center gap-4">
             <div
               className={`flex items-center gap-1.5 font-bold ${
-                step === 'upload' ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400'
+                step === 'upload' ? 'text-teal-600 dark:text-teal-400' : 'text-slate-600 dark:text-slate-400'
               }`}
             >
               <span className="w-5 h-5 rounded-full bg-teal-100 dark:bg-teal-900/50 flex items-center justify-center text-xs">
@@ -677,7 +677,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
 
             <div
               className={`flex items-center gap-1.5 font-bold ${
-                step === 'mapping' ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400'
+                step === 'mapping' ? 'text-teal-600 dark:text-teal-400' : 'text-slate-600 dark:text-slate-400'
               }`}
             >
               <span className="w-5 h-5 rounded-full bg-teal-100 dark:bg-teal-900/50 flex items-center justify-center text-xs">
@@ -690,7 +690,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
 
             <div
               className={`flex items-center gap-1.5 font-bold ${
-                step === 'preview' ? 'text-teal-600 dark:text-teal-400' : 'text-slate-400'
+                step === 'preview' ? 'text-teal-600 dark:text-teal-400' : 'text-slate-600 dark:text-slate-400'
               }`}
             >
               <span className="w-5 h-5 rounded-full bg-teal-100 dark:bg-teal-900/50 flex items-center justify-center text-xs">
@@ -703,7 +703,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
           {step !== 'upload' && (
             <button
               onClick={handleReset}
-              className="text-[11px] text-rose-500 hover:text-rose-600 font-bold flex items-center gap-1 transition-colors"
+              className="text-xs text-rose-500 hover:text-rose-600 font-bold flex items-center gap-1 transition-colors"
             >
               <RefreshCw className="w-3 h-3" />
               <span>إلغاء واختيار ملف آخر</span>
@@ -765,7 +765,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                   يدعم ملفات Excel بصيغة (.xlsx) وملفات CSV. إن كان ملفك بصيغة .xls القديمة فاحفظه من Excel بصيغة .xlsx أولاً. يمكنك استيراد أي ملف لديك من شركات الأدوية أو المستودعات أو برنامجك القديم.
                 </p>
 
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[11px] text-teal-700 dark:text-teal-300 font-bold">
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs text-teal-700 dark:text-teal-300 font-bold">
                   <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 shadow-sm border border-teal-100 dark:border-teal-900">
                     ✓ التعرف التلقائي على الأعمدة
                   </span>
@@ -809,7 +809,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] text-teal-600 dark:text-teal-400 font-bold bg-white dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-teal-200 dark:border-teal-800">
+                  <span className="text-xs text-teal-600 dark:text-teal-400 font-bold bg-white dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-teal-200 dark:border-teal-800">
                     ✨ تم كشف الأعمدة ذاتياً
                   </span>
                 </div>
@@ -1076,10 +1076,15 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                   الرجوع لاختيار ملف
                 </button>
 
+                {!mapping.tradeName && (
+                  <span className="self-center text-xs font-bold text-slate-600 dark:text-slate-300">
+                    اختر عمود «اسم الصنف» أولاً حتى تقدر تتابع.
+                  </span>
+                )}
                 <button
                   disabled={!mapping.tradeName}
                   onClick={() => setStep('preview')}
-                  className="px-6 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-500 disabled:opacity-50 disabled:pointer-events-none text-white font-bold text-xs shadow-md shadow-teal-600/20 active:scale-95 transition-all flex items-center gap-2"
+                  className="px-6 py-2.5 rounded-2xl bg-teal-700 hover:bg-teal-600 disabled:bg-slate-200 disabled:text-slate-600 disabled:shadow-none disabled:cursor-not-allowed text-white font-bold text-sm shadow-md shadow-teal-600/20 active:scale-95 transition-all flex items-center gap-2"
                 >
                   <span>متابعة لمعاينة البيانات المجهزة ({rawDataRows.length} صنف)</span>
                   <ArrowRight className="w-4 h-4 rotate-180" />
@@ -1094,28 +1099,28 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
               {/* Summary Badges */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="p-3.5 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800">
-                  <div className="text-[11px] text-teal-600 dark:text-teal-400 font-bold">إجمالي الأصناف بالملف</div>
+                  <div className="text-xs text-teal-600 dark:text-teal-400 font-bold">إجمالي الأصناف بالملف</div>
                   <div className="text-xl font-black text-slate-900 dark:text-white mt-0.5">
                     {rawDataRows.length}
                   </div>
                 </div>
 
                 <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
-                  <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">أصناف صالحة للاستيراد</div>
+                  <div className="text-xs text-emerald-600 dark:text-emerald-400 font-bold">أصناف صالحة للاستيراد</div>
                   <div className="text-xl font-black text-emerald-700 dark:text-emerald-300 mt-0.5">
                     {validItems.length}
                   </div>
                 </div>
 
                 <div className="p-3.5 rounded-2xl bg-cyan-50 dark:bg-cyan-950/40 border border-cyan-200 dark:border-cyan-800">
-                  <div className="text-[11px] text-cyan-600 dark:text-cyan-400 font-bold">إجمالي كميات المخزون</div>
+                  <div className="text-xs text-cyan-600 dark:text-cyan-400 font-bold">إجمالي كميات المخزون</div>
                   <div className="text-xl font-black text-cyan-700 dark:text-cyan-300 mt-0.5">
                     {validItems.reduce((acc, it) => acc + it.stockQuantity, 0).toLocaleString()}
                   </div>
                 </div>
 
                 <div className="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800">
-                  <div className="text-[11px] text-indigo-600 dark:text-indigo-400 font-bold">سياسة التكرار المختارة</div>
+                  <div className="text-xs text-indigo-600 dark:text-indigo-400 font-bold">سياسة التكرار المختارة</div>
                   <div className="text-xs font-black text-indigo-700 dark:text-indigo-300 mt-1.5 truncate">
                     {duplicatePolicy === 'update' ? 'تحديث الأسعار وإضافة الكمية' : duplicatePolicy === 'skip' ? 'تخطي المكرر' : 'إضافة كجديد'}
                   </div>
@@ -1188,8 +1193,8 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
                         <td className="py-2 px-3 font-mono text-xs text-slate-400">
                           {item.barcode}
                         </td>
-                        <td className="py-2 px-3 text-slate-500 text-[11px]">{item.category}</td>
-                        <td className="py-2 px-3 text-slate-500 text-[11px] font-mono">{item.expiryDate}</td>
+                        <td className="py-2 px-3 text-slate-500 text-xs">{item.category}</td>
+                        <td className="py-2 px-3 text-slate-500 text-xs font-mono">{item.expiryDate}</td>
                       </tr>
                     ))}
                   </tbody>

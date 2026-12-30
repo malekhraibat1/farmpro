@@ -18,6 +18,7 @@ interface SecurityLockModalProps {
   superAdminPinHash?: string;
   superAdminPinSalt?: string;
   onOpenSuperAdminDirectly?: () => void;
+  pinRequired?: boolean;
 }
 
 export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
@@ -31,7 +32,7 @@ export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
   superAdminPin = '',
   superAdminPinHash = '',
   superAdminPinSalt = '',
-  onOpenSuperAdminDirectly,
+  pinRequired = true,
 }) => {
   const [pin, setPin] = useState('');
   const [error, setError] = useState(false);
@@ -71,7 +72,6 @@ export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
       resetThrottle(THROTTLE_KEY);
       onRoleChange('super_admin');
       onUnlock();
-      if (onOpenSuperAdminDirectly) onOpenSuperAdminDirectly();
       setPin('');
       return;
     }
@@ -234,15 +234,17 @@ export const SecurityLockModal: React.FC<SecurityLockModalProps> = ({
           دخول
         </button>
 
-        {/* Fast unlock as staff */}
-        <div className="pt-2 border-t border-slate-100">
-          <button
-            onClick={handleQuickUnlockAsPharmacist}
-            className="text-xs text-slate-500 hover:text-slate-800 font-bold hover:underline"
-          >
-            دخول مباشر سريع كـ "صيدلي مناوب"
-          </button>
-        </div>
+        {/* دخول صيدلي مباشر فقط إن عطّل المدير طلب الـ PIN صراحة */}
+        {!pinRequired && (
+          <div className="pt-2 border-t border-slate-100">
+            <button
+              onClick={handleQuickUnlockAsPharmacist}
+              className="text-xs text-slate-500 hover:text-slate-800 font-bold hover:underline"
+            >
+              دخول مباشر سريع كـ "صيدلي مناوب"
+            </button>
+          </div>
+        )}
 
         {/* Designer watermark */}
         <div className="text-[11px] text-slate-400">

@@ -26,14 +26,20 @@ import {
   UserRole,
   Shift,
   PrescriptionInfo,
+  Expense,
+  FinancialTransaction,
 } from '../types';
 import { PrintReceiptModal } from '../components/PrintReceiptModal';
-import { nextInvoiceNumber, uid, round2, computeTotals } from '../services/saleService';
+import { localDateTimeString, nextInvoiceNumber, uid, round2, computeTotals } from '../services/saleService';
+import { shiftCashBreakdown, validateShiftCash } from '../services/coreService';
+import type { CustomerReturnRequestLine } from '../services/inventoryService';
 import {
   alternativesFor,
   availableQuantity,
   matchesQuery,
   packSizeOf,
+  quarantinedLooseUnits,
+  sellableLooseUnits,
   subUnitPriceOf,
   supportsRetail,
 } from '../services/inventoryService';
@@ -57,7 +63,10 @@ interface POSViewProps {
   currentShift: Shift | null;
   onOpenShift: (openingCash: number) => void;
   onCloseShift: (countedCash: number, notes: string) => void;
-  onCompleteSale: (sale: SaleInvoice) => void;
+  onCompleteSale: (sale: SaleInvoice) => boolean;
+  onCustomerReturn: (invoiceId: string, requested: CustomerReturnRequestLine[], reason: string) => { ok: boolean; error?: string };
+  expenses: Expense[];
+  transactions: FinancialTransaction[];
 }
 
 const HELD_KEY = 'pharma_held_bills_v1';
@@ -82,6 +91,9 @@ export const POSView: React.FC<POSViewProps> = ({
   onOpenShift,
   onCloseShift,
   onCompleteSale,
+  onCustomerReturn,
+  expenses,
+  transactions,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [cart, setCart] = useState<InvoiceItem[]>([]);
@@ -89,6 +101,11 @@ export const POSView: React.FC<POSViewProps> = ({
   const [discountAmount, setDiscountAmount] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [paidInput, setPaidInput] = useState<string>('');
+  const [cashInput, setCashInput] = useState<string>('');
+  const [returnFor, setReturnFor] = useState<SaleInvoice | null>(null);
+  const [returnQty, setReturnQty] = useState<Record<string, string>>({});
+  const [returnReason, setReturnReason] = useState('');
+  const [returnError, setReturnError] = useState('');
   const [notes, setNotes] = useState('');
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [completedInvoice, setCompletedInvoice] = useState<SaleInvoice | null>(null);
@@ -262,9 +279,11 @@ export const POSView: React.FC<POSViewProps> = ({
     setSaleErrors([]);
     if (selectedEntityId === 'cash') {
       setPaidInput(finalAmount.toString());
+      setCashInput(finalAmount.toString());
       setPaymentMethod('cash');
     } else {
       setPaidInput('0');
+      setCashInput('0');
       setPaymentMethod('credit');
     }
     setShowPaymentModal(true);
@@ -276,9 +295,13 @@ export const POSView: React.FC<POSViewProps> = ({
       setSaleErrors(plan.errors);
       return;
     }
-    const now = new Date();
     const invoiceNumber = nextInvoiceNumber(sales);
-    const dateFormatted = `${now.toISOString().split('T')[0]} ${now.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}`;
+    const dateFormatted = localDateTimeString();
+    const cashPaid = cashInput.trim() === '' ? (paymentMethod === 'cash' ? plan.payment.paidAmount : 0) : parseFloat(cashInput);
+    if (!Number.isFinite(cashPaid) || cashPaid < 0 || cashPaid > plan.payment.paidAmount + 0.001) {
+      setSaleErrors(['الجزء النقدي من الدفع غير صالح: يجب أن يكون بين صفر والمبلغ المدفوع.']);
+      return;
+    }
 
     const newInvoice: SaleInvoice = {
       id: uid('sale'),
@@ -292,6 +315,8 @@ export const POSView: React.FC<POSViewProps> = ({
       tax: plan.totals.tax,
       finalAmount: plan.totals.finalAmount,
       paidAmount: plan.payment.paidAmount,
+      cashAmount: round2(cashPaid),
+      cardAmount: round2(plan.payment.paidAmount - cashPaid),
       remainingAmount: plan.payment.remainingAmount,
       changeGiven: plan.payment.change,
       paymentMethod,
@@ -301,7 +326,10 @@ export const POSView: React.FC<POSViewProps> = ({
       prescription: plan.needsPrescription ? { ...rx } : undefined,
     };
 
-    onCompleteSale(newInvoice);
+    if (!onCompleteSale(newInvoice)) {
+      setSaleErrors(['لم تُحفظ الفاتورة (انظر التنبيه أعلاه): صحّح السبب وأعد المحاولة. لم يُخصم مخزون ولم يُسجَّل دين.']);
+      return;
+    }
     setCompletedInvoice(newInvoice);
     setShowPaymentModal(false);
     clearCart();
@@ -327,8 +355,9 @@ export const POSView: React.FC<POSViewProps> = ({
   }, [cart, showPaymentModal, selectedEntityId, discountAmount, notes]);
 
   const shiftSales = currentShift ? sales.filter(s => s.shiftId === currentShift.id) : [];
-  const shiftCash = round2(shiftSales.reduce((sum, s) => sum + (s.paymentMethod === 'cash' ? s.paidAmount : 0), 0));
-  const expectedCash = currentShift ? round2(currentShift.openingCash + shiftCash) : 0;
+  const breakdown = currentShift ? shiftCashBreakdown(currentShift, { sales, expenses, transactions }) : null;
+  const shiftCash = breakdown ? breakdown.cashSales : 0;
+  const expectedCash = breakdown ? breakdown.expectedCash : 0;
   const [countedInput, setCountedInput] = useState('');
 
   const altList = altFor ? alternativesFor(altFor, medicines) : [];
@@ -342,7 +371,7 @@ export const POSView: React.FC<POSViewProps> = ({
             <ShoppingCart className="w-6 h-6 text-emerald-600" />
             <span>نقطة البيع (الكاشير)</span>
           </h2>
-          <p className="text-xs text-slate-600">بيع نقدي وآجل، بالعبوة أو بالشريط، مع الأقدم صلاحية أولاً</p>
+          <p className="text-sm text-slate-700">بيع نقدي وآجل، بالعبوة أو بالشريط، مع الأقدم صلاحية أولاً</p>
         </div>
         <div className="flex items-center gap-2">
           {cart.length > 0 && (
@@ -350,7 +379,7 @@ export const POSView: React.FC<POSViewProps> = ({
               <button onClick={holdBill} className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold hover:bg-slate-100 flex items-center gap-1.5" title="تعليق الفاتورة (F8)">
                 <PauseCircle className="w-4 h-4" />
                 <span>تعليق</span>
-                <kbd className="hidden lg:inline text-[11px] px-1 rounded bg-slate-100 font-mono">F8</kbd>
+                <kbd className="hidden lg:inline text-xs px-1 rounded bg-slate-100 font-mono">F8</kbd>
               </button>
               <button onClick={clearCart} className="text-xs text-rose-700 font-bold hover:underline flex items-center gap-1">
                 <Trash2 className="w-4 h-4" />
@@ -411,11 +440,12 @@ export const POSView: React.FC<POSViewProps> = ({
         <div className="lg:col-span-7 space-y-3">
           <div className="p-3 bg-white rounded-3xl border border-slate-200 shadow-sm flex items-center gap-2">
             <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-500 absolute right-3.5 top-3" />
+              <Search className="w-4 h-4 text-slate-600 absolute right-3.5 top-3" />
               <input
                 ref={searchInputRef}
                 type="text"
                 autoFocus
+                aria-label="البحث عن دواء بالاسم أو الباركود"
                 placeholder="ابحث بالاسم التجاري أو العلمي، أو امسح الباركود... (F4)"
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
@@ -438,7 +468,7 @@ export const POSView: React.FC<POSViewProps> = ({
                     flashWarning(`لا يوجد صنف بهذا الباركود أو الاسم: ${code}`);
                   }
                 }}
-                className="w-full pr-10 pl-3 py-2 text-xs rounded-2xl border-none bg-slate-50 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
+                className="w-full pr-10 pl-3 py-2.5 text-sm rounded-2xl border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600 font-semibold"
               />
             </div>
             <button
@@ -473,7 +503,7 @@ export const POSView: React.FC<POSViewProps> = ({
                     </div>
                     <div className="flex justify-between items-start text-xs text-slate-600 font-mono">
                       <span>{med.barcode}</span>
-                      <span>المتوفر: {availableQuantity(med, 'pack')}{(med.looseUnits || 0) > 0 ? ` + ${med.looseUnits} ${med.subUnitName || 'وحدة'}` : ''}</span>
+                      <span>المتوفر: {availableQuantity(med, 'pack')}{sellableLooseUnits(med) > 0 ? ` + ${sellableLooseUnits(med)} ${med.subUnitName || 'وحدة'} سائب` : ''}{quarantinedLooseUnits(med) > 0 ? ` (معزول ${quarantinedLooseUnits(med)})` : ''}</span>
                     </div>
                     <h4 className="font-black text-slate-900 text-sm mt-1 leading-snug">{med.tradeName}</h4>
                     <p className="text-xs text-slate-600 truncate mt-0.5">{[med.genericName, med.strength, med.dosageForm].filter(Boolean).join(' · ')}</p>
@@ -523,11 +553,11 @@ export const POSView: React.FC<POSViewProps> = ({
             </div>
 
             <div className="p-4 border-b border-slate-100">
-              <label className="block text-xs font-black text-slate-800 mb-1.5">الحساب أو المشتري:</label>
+              <label className="block text-sm font-bold text-slate-800 mb-1.5">الزبون أو الحساب:</label>
               <select
                 value={selectedEntityId}
                 onChange={e => setSelectedEntityId(e.target.value)}
-                className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900"
+                className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900"
               >
                 <option value="cash">زبون نقدي فوري (مبيعات كاش)</option>
                 {entities.map(en => (
@@ -581,12 +611,15 @@ export const POSView: React.FC<POSViewProps> = ({
                         </button>
                       </div>
                       {directionsOpen === item.medicineId && (
-                        <input
-                          value={item.directions || ''}
-                          onChange={e => setDirections(idx, e.target.value)}
-                          placeholder="مثال: حبة كل 8 ساعات بعد الأكل لمدة 7 أيام"
-                          className="w-full p-2 text-xs rounded-lg border border-slate-300"
-                        />
+                        <label className="block">
+                          <span className="block text-xs font-bold text-slate-700 mb-1">طريقة الاستعمال (تظهر على الملصق):</span>
+                          <input
+                            value={item.directions || ''}
+                            onChange={e => setDirections(idx, e.target.value)}
+                            placeholder="مثال: حبة كل 8 ساعات بعد الأكل لمدة 7 أيام"
+                            className="w-full p-2 text-sm rounded-lg border border-slate-300"
+                          />
+                        </label>
                       )}
                     </div>
                   );
@@ -630,12 +663,18 @@ export const POSView: React.FC<POSViewProps> = ({
               <button
                 onClick={handleOpenPayment}
                 disabled={cart.length === 0}
-                className="w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-700 to-teal-700 hover:from-emerald-600 hover:to-teal-600 disabled:opacity-50 text-white font-black text-sm shadow-md active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+                aria-describedby={cart.length === 0 ? 'pos-checkout-hint' : undefined}
+                className="w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-700 to-teal-700 hover:from-emerald-600 hover:to-teal-600 disabled:bg-none disabled:bg-slate-200 disabled:text-slate-600 disabled:shadow-none disabled:cursor-not-allowed text-white font-bold text-sm shadow-md active:scale-[0.99] transition-all flex items-center justify-center gap-2"
               >
                 <span>إتمام البيع والدفع</span>
-                <kbd className="hidden lg:inline text-[11px] px-1.5 rounded bg-white/20 font-mono">F9</kbd>
+                <kbd className="hidden lg:inline text-xs px-1.5 rounded bg-white/20 font-mono">F9</kbd>
                 <ArrowRight className="w-4 h-4 rotate-180" />
               </button>
+              {cart.length === 0 && (
+                <p id="pos-checkout-hint" className="text-xs font-bold text-slate-600 text-center">
+                  أضف صنفاً واحداً على الأقل للسلة حتى تقدر تكمل البيع.
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -689,7 +728,7 @@ export const POSView: React.FC<POSViewProps> = ({
             </div>
             <div className="p-5 space-y-4 overflow-y-auto">
               <div className="p-4 rounded-2xl border border-emerald-300 bg-emerald-50 text-center">
-                <div className="text-xs text-emerald-900 font-bold">صافي إجمالي الفاتورة</div>
+                <div className="text-xs text-emerald-900 font-bold">إجمالي الفاتورة</div>
                 <div className="text-3xl font-black text-emerald-900 font-mono">{finalAmount.toFixed(2)} {settings.currency}</div>
               </div>
 
@@ -703,6 +742,7 @@ export const POSView: React.FC<POSViewProps> = ({
                       onClick={() => {
                         setPaymentMethod(k);
                         setPaidInput(k === 'credit' ? '0' : finalAmount.toString());
+                        setCashInput(k === 'cash' ? finalAmount.toString() : '0');
                       }}
                       className={`py-2 rounded-xl border text-xs font-black ${paymentMethod === k ? 'bg-emerald-700 border-emerald-800 text-white' : 'bg-white border-slate-300 text-slate-800'}`}
                     >
@@ -713,7 +753,7 @@ export const POSView: React.FC<POSViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-black text-slate-800 mb-1.5">المبلغ المدفوع فعلياً الآن ({settings.currency}):</label>
+                <label className="block text-sm font-bold text-slate-800 mb-1.5">المبلغ المدفوع الآن ({settings.currency}):</label>
                 <input
                   type="number"
                   step="0.01"
@@ -723,6 +763,11 @@ export const POSView: React.FC<POSViewProps> = ({
                   onChange={e => setPaidInput(e.target.value)}
                   className="w-full p-3 rounded-xl border-2 border-slate-400 text-center text-lg font-black font-mono"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black text-slate-800 mb-1.5">من المدفوع: نقداً في الدرج ({settings.currency}) — الباقي بطاقة/تحويل:</label>
+                <input type="number" step="0.01" min={0} value={cashInput} onChange={e => setCashInput(e.target.value)} className="w-full p-2.5 rounded-xl border border-slate-300 text-center font-black font-mono" />
               </div>
 
               {settle.remainingAmount > 0 && (
@@ -741,10 +786,22 @@ export const POSView: React.FC<POSViewProps> = ({
                 <div className="p-3 rounded-2xl border border-violet-300 bg-violet-50 space-y-2">
                   <div className="text-xs font-black text-violet-900">بيانات الوصفة (مطلوبة لأدوية الوصفة/الخاضعة للرقابة)</div>
                   <div className="grid grid-cols-2 gap-2">
-                    <input placeholder="اسم المريض *" value={rx.patientName} onChange={e => setRx({ ...rx, patientName: e.target.value })} className="p-2 text-xs rounded-lg border border-violet-300 bg-white" />
-                    <input placeholder="اسم الطبيب *" value={rx.doctorName} onChange={e => setRx({ ...rx, doctorName: e.target.value })} className="p-2 text-xs rounded-lg border border-violet-300 bg-white" />
-                    <input placeholder="رقم الوصفة" value={rx.prescriptionNumber || ''} onChange={e => setRx({ ...rx, prescriptionNumber: e.target.value })} className="p-2 text-xs rounded-lg border border-violet-300 bg-white" />
-                    <input placeholder="هوية المريض" value={rx.patientId || ''} onChange={e => setRx({ ...rx, patientId: e.target.value })} className="p-2 text-xs rounded-lg border border-violet-300 bg-white" />
+                    <label className="block">
+                      <span className="block text-xs font-bold text-violet-900 mb-1">اسم المريض *</span>
+                      <input placeholder="اسم المريض" value={rx.patientName} onChange={e => setRx({ ...rx, patientName: e.target.value })} className="w-full p-2 text-sm rounded-lg border border-violet-300 bg-white" />
+                    </label>
+                    <label className="block">
+                      <span className="block text-xs font-bold text-violet-900 mb-1">اسم الطبيب *</span>
+                      <input placeholder="اسم الطبيب" value={rx.doctorName} onChange={e => setRx({ ...rx, doctorName: e.target.value })} className="w-full p-2 text-sm rounded-lg border border-violet-300 bg-white" />
+                    </label>
+                    <label className="block">
+                      <span className="block text-xs font-bold text-violet-900 mb-1">رقم الوصفة</span>
+                      <input placeholder="رقم الوصفة" value={rx.prescriptionNumber || ''} onChange={e => setRx({ ...rx, prescriptionNumber: e.target.value })} className="w-full p-2 text-sm rounded-lg border border-violet-300 bg-white" />
+                    </label>
+                    <label className="block">
+                      <span className="block text-xs font-bold text-violet-900 mb-1">رقم هوية المريض</span>
+                      <input placeholder="رقم هوية المريض" value={rx.patientId || ''} onChange={e => setRx({ ...rx, patientId: e.target.value })} className="w-full p-2 text-sm rounded-lg border border-violet-300 bg-white" />
+                    </label>
                   </div>
                 </div>
               )}
@@ -758,8 +815,8 @@ export const POSView: React.FC<POSViewProps> = ({
               )}
 
               <div>
-                <label className="block text-xs font-black text-slate-800 mb-1.5">ملاحظات على الفاتورة:</label>
-                <input value={notes} onChange={e => setNotes(e.target.value)} placeholder="رقم مرجع خارجي، اسم المندوب..." className="w-full p-2.5 text-xs rounded-xl border border-slate-300" />
+                <label className="block text-sm font-bold text-slate-800 mb-1.5">ملاحظات على الفاتورة:</label>
+                <input value={notes} onChange={e => setNotes(e.target.value)} placeholder="رقم مرجع خارجي، اسم المندوب..." className="w-full p-2.5 text-sm rounded-xl border border-slate-300" />
               </div>
             </div>
             <div className="p-4 border-t border-slate-200 flex items-center gap-3">
@@ -786,9 +843,17 @@ export const POSView: React.FC<POSViewProps> = ({
                   <div className="text-xs font-bold text-slate-800 space-y-1">
                     <div>رصيد الافتتاح: <b className="font-mono">{currentShift.openingCash.toFixed(2)}</b></div>
                     <div>مبيعات نقدية خلال الوردية: <b className="font-mono">{shiftCash.toFixed(2)}</b> ({shiftSales.length} فاتورة)</div>
+                    {breakdown && (
+                      <>
+                        <div>مرتجعات نقدية: <b className="font-mono">-{breakdown.cashRefunds.toFixed(2)}</b> · مصاريف نقدية: <b className="font-mono">-{breakdown.cashExpenses.toFixed(2)}</b></div>
+                        <div>تحصيل ديون نقداً: <b className="font-mono">+{breakdown.debtCollections.toFixed(2)}</b> · دفعات شركات نقداً: <b className="font-mono">-{breakdown.supplierPayments.toFixed(2)}</b></div>
+                        {(breakdown.otherCashIn > 0 || breakdown.otherCashOut > 0) && <div>حركات نقدية أخرى: <b className="font-mono">+{breakdown.otherCashIn.toFixed(2)} / -{breakdown.otherCashOut.toFixed(2)}</b></div>}
+                        {breakdown.salesWithoutShift > 0 && <div className="text-amber-800">تنبيه: مبيعات نقدية بلا وردية بقيمة {breakdown.salesWithoutShift.toFixed(2)} لا تدخل هذا الدرج.</div>}
+                      </>
+                    )}
                     <div className="text-sm">النقد المتوقع في الدرج: <b className="font-mono text-emerald-800">{expectedCash.toFixed(2)} {settings.currency}</b></div>
                   </div>
-                  <label className="block text-xs font-black text-slate-800">النقد المعدود فعلياً في الدرج:</label>
+                  <label className="block text-sm font-bold text-slate-800">النقد الموجود في الدرج الآن:</label>
                   <input type="number" step="0.01" min={0} autoFocus value={countedInput} onChange={e => setCountedInput(e.target.value)} className="w-full p-3 rounded-xl border-2 border-slate-400 text-center text-lg font-black font-mono" />
                   {countedInput !== '' && (
                     <div className={`text-sm font-black ${round2((parseFloat(countedInput) || 0) - expectedCash) === 0 ? 'text-emerald-800' : 'text-rose-800'}`}>
@@ -799,7 +864,7 @@ export const POSView: React.FC<POSViewProps> = ({
                 </>
               ) : (
                 <>
-                  <label className="block text-xs font-black text-slate-800">النقد الموجود في الدرج عند الافتتاح ({settings.currency}):</label>
+                  <label className="block text-sm font-bold text-slate-800">النقد الموجود في الدرج عند الافتتاح ({settings.currency}):</label>
                   <input type="number" step="0.01" min={0} autoFocus value={openingInput} onChange={e => setOpeningInput(e.target.value)} className="w-full p-3 rounded-xl border-2 border-slate-400 text-center text-lg font-black font-mono" />
                 </>
               )}
@@ -809,9 +874,13 @@ export const POSView: React.FC<POSViewProps> = ({
                 onClick={() => {
                   if (currentShift) {
                     if (countedInput === '') return;
-                    onCloseShift(parseFloat(countedInput) || 0, shiftNotes);
+                    const err = validateShiftCash(parseFloat(countedInput), 'النقد المعدود');
+                    if (err) { flashWarning(err); return; }
+                    onCloseShift(parseFloat(countedInput), shiftNotes);
                   } else {
-                    onOpenShift(parseFloat(openingInput) || 0);
+                    const err = validateShiftCash(openingInput.trim() === '' ? 0 : parseFloat(openingInput), 'رصيد افتتاح الوردية');
+                    if (err) { flashWarning(err); return; }
+                    onOpenShift(openingInput.trim() === '' ? 0 : parseFloat(openingInput));
                   }
                   setShowShiftModal(false);
                 }}
@@ -822,6 +891,79 @@ export const POSView: React.FC<POSViewProps> = ({
               <button onClick={() => setShowShiftModal(false)} className="px-4 py-2.5 rounded-xl text-slate-800 font-bold text-sm hover:bg-slate-100">
                 إلغاء
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* آخر الفواتير: مرتجع زبون / إلغاء (للمدير) */}
+      {sales.length > 0 && (
+        <div className="bg-white rounded-3xl border border-slate-200 p-4">
+          <div className="font-black text-sm mb-2">آخر فواتير البيع</div>
+          <div className="space-y-1.5">
+            {sales.slice(0, 8).map(inv => (
+              <div key={inv.id} className="flex flex-wrap items-center gap-2 text-xs font-bold border-b border-slate-100 pb-1.5">
+                <span className="font-mono font-black">{inv.invoiceNumber}</span>
+                <span>{inv.date}</span>
+                <span>{inv.entityName || 'زبون نقدي'}</span>
+                <span className="font-mono">{inv.finalAmount.toFixed(2)} {settings.currency}</span>
+                {inv.status === 'returned' && <span className="px-2 py-0.5 rounded-lg bg-rose-100 text-rose-900">مُرجعة بالكامل</span>}
+                {inv.status === 'partially_returned' && <span className="px-2 py-0.5 rounded-lg bg-amber-100 text-amber-900">مرتجع جزئي</span>}
+                {inv.status !== 'returned' && inv.status !== 'cancelled' && (
+                  <button
+                    onClick={() => { setReturnFor(inv); setReturnQty({}); setReturnReason(''); setReturnError(''); }}
+                    className="ms-auto px-3 py-1 rounded-lg border border-rose-300 text-rose-800 hover:bg-rose-50 font-black"
+                  >
+                    مرتجع / إلغاء
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {returnFor && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="مرتجع زبون">
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden max-h-[95vh] flex flex-col">
+            <div className="p-4 bg-rose-800 text-white font-black text-sm">مرتجع من فاتورة {returnFor.invoiceNumber}</div>
+            <div className="p-4 space-y-3 overflow-y-auto text-xs">
+              <p className="font-bold text-slate-700">أدخل كمية المرتجع لكل صنف (اترك صفراً لما لا يُرجع). يعود المخزون لتشغيلته الأصلية، ويُخفَّض الدين أولاً ثم يُعاد النقد من الدرج. يتطلب صلاحية المدير.</p>
+              {returnFor.items.map((it, i) => {
+                const remaining = it.quantity - (it.returnedQuantity || 0);
+                const key = `${it.medicineId}|${it.saleUnit || 'pack'}`;
+                return (
+                  <div key={i} className="flex items-center gap-2 border-b border-slate-100 pb-2">
+                    <div className="flex-1 font-black">{it.medicineName}
+                      <span className="block font-bold text-slate-600">باع {it.quantity} {it.saleUnit === 'sub' ? 'وحدة صغرى' : 'عبوة'} · قابل للإرجاع {remaining}</span>
+                    </div>
+                    <input type="number" min={0} max={remaining} step={1} value={returnQty[key] ?? ''} placeholder="0"
+                      onChange={e => setReturnQty({ ...returnQty, [key]: e.target.value })}
+                      className="w-20 p-2 rounded-lg border border-slate-400 text-center font-mono font-black" aria-label={`كمية مرتجع ${it.medicineName}`} />
+                  </div>
+                );
+              })}
+              <input value={returnReason} onChange={e => setReturnReason(e.target.value)} placeholder="سبب المرتجع (اختياري)" className="w-full p-2.5 rounded-xl border border-slate-300" />
+              {returnError && <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-300 text-red-900 font-bold">{returnError}</div>}
+            </div>
+            <div className="p-4 border-t border-slate-200 flex gap-3">
+              <button
+                onClick={() => {
+                  const requested: CustomerReturnRequestLine[] = returnFor.items
+                    .map(it => ({ medicineId: it.medicineId, saleUnit: (it.saleUnit || 'pack') as 'pack' | 'sub', quantity: Number(returnQty[`${it.medicineId}|${it.saleUnit || 'pack'}`] || 0) }))
+                    .filter(r => r.quantity > 0);
+                  if (requested.some(r => !Number.isInteger(r.quantity))) { setReturnError('كمية المرتجع يجب أن تكون عدداً صحيحاً.'); return; }
+                  if (!requested.length) { setReturnError('أدخل كمية مرتجع لصنف واحد على الأقل.'); return; }
+                  if (!confirm('تأكيد تسجيل المرتجع وعكس المخزون والنقد/الدين؟')) return;
+                  const r = onCustomerReturn(returnFor.id, requested, returnReason.trim());
+                  if (!r.ok) { setReturnError(r.error || 'تعذّر تسجيل المرتجع.'); return; }
+                  setReturnFor(null);
+                }}
+                className="flex-1 py-3 rounded-2xl bg-rose-700 hover:bg-rose-800 text-white font-black"
+              >
+                تأكيد المرتجع
+              </button>
+              <button onClick={() => setReturnFor(null)} className="px-4 py-3 rounded-2xl text-slate-800 font-bold hover:bg-slate-100">إلغاء</button>
             </div>
           </div>
         </div>

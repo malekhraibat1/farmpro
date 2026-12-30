@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Receipt, Plus, Search, Calendar, DollarSign, Tag, Trash2 } from 'lucide-react';
 import { Expense, AppSettings, UserRole } from '../types';
+import { localDateString } from '../services/saleService';
 
 interface ExpensesViewProps {
   expenses: Expense[];
@@ -25,8 +26,9 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<Expense['category']>('rent');
   const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(localDateString());
   const [notes, setNotes] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<NonNullable<Expense['paymentMethod']>>('cash');
 
   const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
 
@@ -39,7 +41,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const amountNum = parseFloat(amount);
-    if (!title.trim() || isNaN(amountNum) || amountNum <= 0) return;
+    if (!title.trim() || !Number.isFinite(amountNum) || amountNum <= 0) return;
 
     onAddExpense({
       title: title.trim(),
@@ -47,6 +49,7 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
       amount: amountNum,
       date,
       notes: notes.trim(),
+      paymentMethod,
       recordedBy: (currentRole === 'pharmacist' || currentRole === 'accountant' ? 'صيدلي مناوب' : (settings.ownerName || 'المدير')),
     });
 
@@ -255,6 +258,15 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                     className="w-full p-2.5 rounded-xl border border-slate-200 font-mono"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">طريقة الدفع (تؤثر على درج الوردية إن كانت نقدية)</label>
+                <select value={paymentMethod} onChange={e => setPaymentMethod(e.target.value as NonNullable<Expense['paymentMethod']>)} className="w-full p-2.5 rounded-xl border border-slate-200 font-semibold">
+                  <option value="cash">نقداً من الدرج</option>
+                  <option value="card">بطاقة</option>
+                  <option value="bank">تحويل بنكي</option>
+                </select>
               </div>
 
               <div>

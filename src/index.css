@@ -17,7 +17,7 @@
   --theme-primary: #0d9488;
   --text-primary: #0f172a;
   --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-muted: #556579;
   --focus-ring: #0f766e;
   --theme-secondary: #06b6d4;
 }
@@ -421,24 +421,7 @@ button.text-white:active svg {
   -webkit-backdrop-filter: blur(16px);
 }
 
-/* Print Styles for thermal receipts and statements */
-@media print {
-  body {
-    background: white !important;
-    color: black !important;
-  }
-  .no-print {
-    display: none !important;
-  }
-  .print-only {
-    display: block !important;
-  }
-  .receipt-print {
-    width: 80mm !important;
-    margin: 0 auto !important;
-    font-size: 12px !important;
-  }
-}
+/* قواعد الطباعة في نهاية الملف حتى تتغلب على قواعد الثيم الداكن/الوضوح العالي */
 
 /* ========================================================
    الثيم الداكن: تلوين منهجي (يُطبَّق فقط عند وجود الصنف .dark)
@@ -690,88 +673,347 @@ button.text-white:active svg {
 .dark button.bg-white > span.text-lime-900, .dark button.bg-slate-50 > span.text-lime-900, .dark button.bg-slate-100 > span.text-lime-900 { color: color-mix(in srgb, #84cc16 38%, #ffffff) !important; }
 
 /* ========================================================
-   وضوح النصوص (إصلاح مركزي — يطبق على كل الثيمات الفاتحة،
-   ويشمل td/label/a/small/li/button لأن الاختيار بالصنف لا بالعنصر)
-   بدون أولوية قصوى جديدة: هذه القواعد غير المُطبَّقة (unlayered)
-   تتغلب على أدوات Tailwind المُطبَّقة، ومتغيرات الثيم أعلاه هي المرجع.
+   وضوح النصوص (إصلاح مركزي — كل الثيمات)
+   تركيبات الثيم الأربع مدعومة صراحة: فاتح/داكن × وضوح عالٍ/عادي.
+   - القواعد العامة في @layer utilities وبخصوصية مضبوطة (:where)
+     حتى لا تلغي أصناف Tailwind التجاوبية sm:/md: ولا حالات hover:.
+   - الاستثناءات على الخلفيات الداكنة/الملونة وقواعد الداكن+الوضوح
+     غير مُطبَّقة (unlayered) عمداً، لأنها يجب أن تتغلب على قواعد
+     contrast-boost القديمة غير المُطبَّقة ذات الأولوية القصوى؛
+     وهي تستثني الأصناف التجاوبية/الحالات حتى لا تلغي مقصدها.
+   - كل قواعد الشاشة داخل @media screen؛ الطباعة معزولة في النهاية.
+   ======================================================== */
+
+/* متغيرات «نص فوق خلفية داكنة/ملونة»: الحاوية الداكنة تضبطها،
+   فترثها النصوص الرمادية/الملونة داخلها (أزرار، شارات، تنبيهات،
+   ترويسات جداول، تدرجات). الحاوية الفاتحة تعيد تصفيرها حتى لا
+   يتسرب لون فاتح إلى بطاقة/شارة بيضاء داخل ترويسة داكنة. */
+@media screen {
+  [class~="bg-emerald-700"], [class~="bg-emerald-800"], [class~="bg-emerald-900"], [class~="bg-emerald-950"], [class~="bg-teal-700"], [class~="bg-teal-800"],
+  [class~="bg-teal-900"], [class~="bg-teal-950"], [class~="bg-cyan-700"], [class~="bg-cyan-800"], [class~="bg-cyan-900"], [class~="bg-cyan-950"],
+  [class~="bg-sky-700"], [class~="bg-sky-800"], [class~="bg-sky-900"], [class~="bg-sky-950"], [class~="bg-blue-700"], [class~="bg-blue-800"],
+  [class~="bg-blue-900"], [class~="bg-blue-950"], [class~="bg-indigo-700"], [class~="bg-indigo-800"], [class~="bg-indigo-900"], [class~="bg-indigo-950"],
+  [class~="bg-violet-700"], [class~="bg-violet-800"], [class~="bg-violet-900"], [class~="bg-violet-950"], [class~="bg-purple-700"], [class~="bg-purple-800"],
+  [class~="bg-purple-900"], [class~="bg-purple-950"], [class~="bg-fuchsia-700"], [class~="bg-fuchsia-800"], [class~="bg-fuchsia-900"], [class~="bg-fuchsia-950"],
+  [class~="bg-pink-700"], [class~="bg-pink-800"], [class~="bg-pink-900"], [class~="bg-pink-950"], [class~="bg-rose-700"], [class~="bg-rose-800"],
+  [class~="bg-rose-900"], [class~="bg-rose-950"], [class~="bg-red-700"], [class~="bg-red-800"], [class~="bg-red-900"], [class~="bg-red-950"],
+  [class~="bg-orange-700"], [class~="bg-orange-800"], [class~="bg-orange-900"], [class~="bg-orange-950"], [class~="bg-amber-700"], [class~="bg-amber-800"],
+  [class~="bg-amber-900"], [class~="bg-amber-950"], [class~="bg-yellow-700"], [class~="bg-yellow-800"], [class~="bg-yellow-900"], [class~="bg-yellow-950"],
+  [class~="bg-lime-700"], [class~="bg-lime-800"], [class~="bg-lime-900"], [class~="bg-lime-950"], [class~="bg-green-700"], [class~="bg-green-800"],
+  [class~="bg-green-900"], [class~="bg-green-950"], [class~="bg-slate-700"], [class~="bg-slate-800"], [class~="bg-slate-900"], [class~="bg-slate-950"],
+  [class~="bg-gray-700"], [class~="bg-gray-800"], [class~="bg-gray-900"], [class~="bg-gray-950"], [class~="bg-zinc-700"], [class~="bg-zinc-800"],
+  [class~="bg-zinc-900"], [class~="bg-zinc-950"], [class~="bg-stone-700"], [class~="bg-stone-800"], [class~="bg-stone-900"], [class~="bg-stone-950"],
+  [class~="bg-neutral-700"], [class~="bg-neutral-800"], [class~="bg-neutral-900"], [class~="bg-neutral-950"], [class~="bg-black"], [class~="from-emerald-700"],
+  [class~="from-emerald-800"], [class~="from-emerald-900"], [class~="from-emerald-950"], [class~="from-teal-700"], [class~="from-teal-800"], [class~="from-teal-900"],
+  [class~="from-teal-950"], [class~="from-cyan-700"], [class~="from-cyan-800"], [class~="from-cyan-900"], [class~="from-cyan-950"], [class~="from-sky-700"],
+  [class~="from-sky-800"], [class~="from-sky-900"], [class~="from-sky-950"], [class~="from-blue-700"], [class~="from-blue-800"], [class~="from-blue-900"],
+  [class~="from-blue-950"], [class~="from-indigo-700"], [class~="from-indigo-800"], [class~="from-indigo-900"], [class~="from-indigo-950"], [class~="from-violet-700"],
+  [class~="from-violet-800"], [class~="from-violet-900"], [class~="from-violet-950"], [class~="from-purple-700"], [class~="from-purple-800"], [class~="from-purple-900"],
+  [class~="from-purple-950"], [class~="from-fuchsia-700"], [class~="from-fuchsia-800"], [class~="from-fuchsia-900"], [class~="from-fuchsia-950"], [class~="from-pink-700"],
+  [class~="from-pink-800"], [class~="from-pink-900"], [class~="from-pink-950"], [class~="from-rose-700"], [class~="from-rose-800"], [class~="from-rose-900"],
+  [class~="from-rose-950"], [class~="from-red-700"], [class~="from-red-800"], [class~="from-red-900"], [class~="from-red-950"], [class~="from-orange-700"],
+  [class~="from-orange-800"], [class~="from-orange-900"], [class~="from-orange-950"], [class~="from-amber-700"], [class~="from-amber-800"], [class~="from-amber-900"],
+  [class~="from-amber-950"], [class~="from-yellow-700"], [class~="from-yellow-800"], [class~="from-yellow-900"], [class~="from-yellow-950"], [class~="from-lime-700"],
+  [class~="from-lime-800"], [class~="from-lime-900"], [class~="from-lime-950"], [class~="from-green-700"], [class~="from-green-800"], [class~="from-green-900"],
+  [class~="from-green-950"], [class~="from-slate-700"], [class~="from-slate-800"], [class~="from-slate-900"], [class~="from-slate-950"], [class~="from-gray-700"],
+  [class~="from-gray-800"], [class~="from-gray-900"], [class~="from-gray-950"], [class~="from-zinc-700"], [class~="from-zinc-800"], [class~="from-zinc-900"],
+  [class~="from-zinc-950"], [class~="from-stone-700"], [class~="from-stone-800"], [class~="from-stone-900"], [class~="from-stone-950"], [class~="from-neutral-700"],
+  [class~="from-neutral-800"], [class~="from-neutral-900"], [class~="from-neutral-950"], [class~="via-emerald-700"], [class~="via-emerald-800"], [class~="via-emerald-900"],
+  [class~="via-emerald-950"], [class~="via-teal-700"], [class~="via-teal-800"], [class~="via-teal-900"], [class~="via-teal-950"], [class~="via-cyan-700"],
+  [class~="via-cyan-800"], [class~="via-cyan-900"], [class~="via-cyan-950"], [class~="via-sky-700"], [class~="via-sky-800"], [class~="via-sky-900"],
+  [class~="via-sky-950"], [class~="via-blue-700"], [class~="via-blue-800"], [class~="via-blue-900"], [class~="via-blue-950"], [class~="via-indigo-700"],
+  [class~="via-indigo-800"], [class~="via-indigo-900"], [class~="via-indigo-950"], [class~="via-violet-700"], [class~="via-violet-800"], [class~="via-violet-900"],
+  [class~="via-violet-950"], [class~="via-purple-700"], [class~="via-purple-800"], [class~="via-purple-900"], [class~="via-purple-950"], [class~="via-fuchsia-700"],
+  [class~="via-fuchsia-800"], [class~="via-fuchsia-900"], [class~="via-fuchsia-950"], [class~="via-pink-700"], [class~="via-pink-800"], [class~="via-pink-900"],
+  [class~="via-pink-950"], [class~="via-rose-700"], [class~="via-rose-800"], [class~="via-rose-900"], [class~="via-rose-950"], [class~="via-red-700"],
+  [class~="via-red-800"], [class~="via-red-900"], [class~="via-red-950"], [class~="via-orange-700"], [class~="via-orange-800"], [class~="via-orange-900"],
+  [class~="via-orange-950"], [class~="via-amber-700"], [class~="via-amber-800"], [class~="via-amber-900"], [class~="via-amber-950"], [class~="via-yellow-700"],
+  [class~="via-yellow-800"], [class~="via-yellow-900"], [class~="via-yellow-950"], [class~="via-lime-700"], [class~="via-lime-800"], [class~="via-lime-900"],
+  [class~="via-lime-950"], [class~="via-green-700"], [class~="via-green-800"], [class~="via-green-900"], [class~="via-green-950"], [class~="via-slate-700"],
+  [class~="via-slate-800"], [class~="via-slate-900"], [class~="via-slate-950"], [class~="via-gray-700"], [class~="via-gray-800"], [class~="via-gray-900"],
+  [class~="via-gray-950"], [class~="via-zinc-700"], [class~="via-zinc-800"], [class~="via-zinc-900"], [class~="via-zinc-950"], [class~="via-stone-700"],
+  [class~="via-stone-800"], [class~="via-stone-900"], [class~="via-stone-950"], [class~="via-neutral-700"], [class~="via-neutral-800"], [class~="via-neutral-900"],
+  [class~="via-neutral-950"], [class~="to-emerald-700"], [class~="to-emerald-800"], [class~="to-emerald-900"], [class~="to-emerald-950"], [class~="to-teal-700"],
+  [class~="to-teal-800"], [class~="to-teal-900"], [class~="to-teal-950"], [class~="to-cyan-700"], [class~="to-cyan-800"], [class~="to-cyan-900"],
+  [class~="to-cyan-950"], [class~="to-sky-700"], [class~="to-sky-800"], [class~="to-sky-900"], [class~="to-sky-950"], [class~="to-blue-700"],
+  [class~="to-blue-800"], [class~="to-blue-900"], [class~="to-blue-950"], [class~="to-indigo-700"], [class~="to-indigo-800"], [class~="to-indigo-900"],
+  [class~="to-indigo-950"], [class~="to-violet-700"], [class~="to-violet-800"], [class~="to-violet-900"], [class~="to-violet-950"], [class~="to-purple-700"],
+  [class~="to-purple-800"], [class~="to-purple-900"], [class~="to-purple-950"], [class~="to-fuchsia-700"], [class~="to-fuchsia-800"], [class~="to-fuchsia-900"],
+  [class~="to-fuchsia-950"], [class~="to-pink-700"], [class~="to-pink-800"], [class~="to-pink-900"], [class~="to-pink-950"], [class~="to-rose-700"],
+  [class~="to-rose-800"], [class~="to-rose-900"], [class~="to-rose-950"], [class~="to-red-700"], [class~="to-red-800"], [class~="to-red-900"],
+  [class~="to-red-950"], [class~="to-orange-700"], [class~="to-orange-800"], [class~="to-orange-900"], [class~="to-orange-950"], [class~="to-amber-700"],
+  [class~="to-amber-800"], [class~="to-amber-900"], [class~="to-amber-950"], [class~="to-yellow-700"], [class~="to-yellow-800"], [class~="to-yellow-900"],
+  [class~="to-yellow-950"], [class~="to-lime-700"], [class~="to-lime-800"], [class~="to-lime-900"], [class~="to-lime-950"], [class~="to-green-700"],
+  [class~="to-green-800"], [class~="to-green-900"], [class~="to-green-950"], [class~="to-slate-700"], [class~="to-slate-800"], [class~="to-slate-900"],
+  [class~="to-slate-950"], [class~="to-gray-700"], [class~="to-gray-800"], [class~="to-gray-900"], [class~="to-gray-950"], [class~="to-zinc-700"],
+  [class~="to-zinc-800"], [class~="to-zinc-900"], [class~="to-zinc-950"], [class~="to-stone-700"], [class~="to-stone-800"], [class~="to-stone-900"],
+  [class~="to-stone-950"], [class~="to-neutral-700"], [class~="to-neutral-800"], [class~="to-neutral-900"], [class~="to-neutral-950"] {
+    --on-dark-300:#cbd5e1; --on-dark-400:#aebdd1; --on-dark-500:#a3b2c8;
+    --on-dark-emerald:#34d399; --on-dark-teal:#2dd4bf; --on-dark-cyan:#22d3ee; --on-dark-sky:#38bdf8; --on-dark-blue:#60a5fa; --on-dark-indigo:#818cf8; --on-dark-violet:#a78bfa; --on-dark-purple:#c084fc; --on-dark-fuchsia:#e879f9; --on-dark-pink:#f472b6; --on-dark-rose:#fb7185; --on-dark-red:#f87171; --on-dark-orange:#fb923c; --on-dark-amber:#fbbf24; --on-dark-yellow:#facc15; --on-dark-lime:#a3e635; --on-dark-green:#4ade80;
+  }
+  [class~="bg-emerald-500"], [class~="bg-emerald-600"], [class~="bg-teal-500"], [class~="bg-teal-600"], [class~="bg-cyan-500"], [class~="bg-cyan-600"],
+  [class~="bg-sky-500"], [class~="bg-sky-600"], [class~="bg-blue-500"], [class~="bg-blue-600"], [class~="bg-indigo-500"], [class~="bg-indigo-600"],
+  [class~="bg-violet-500"], [class~="bg-violet-600"], [class~="bg-purple-500"], [class~="bg-purple-600"], [class~="bg-fuchsia-500"], [class~="bg-fuchsia-600"],
+  [class~="bg-pink-500"], [class~="bg-pink-600"], [class~="bg-rose-500"], [class~="bg-rose-600"], [class~="bg-red-500"], [class~="bg-red-600"],
+  [class~="bg-green-500"], [class~="bg-green-600"], [class~="bg-slate-600"], [class~="bg-gray-600"], [class~="bg-zinc-600"], [class~="bg-stone-600"],
+  [class~="bg-neutral-600"], [class~="from-emerald-600"], [class~="from-teal-600"], [class~="from-cyan-600"], [class~="from-sky-600"], [class~="from-blue-600"],
+  [class~="from-indigo-600"], [class~="from-violet-600"], [class~="from-purple-600"], [class~="from-fuchsia-600"], [class~="from-pink-600"], [class~="from-rose-600"],
+  [class~="from-red-600"], [class~="from-green-600"], [class~="from-slate-600"], [class~="from-gray-600"], [class~="from-zinc-600"], [class~="from-stone-600"],
+  [class~="from-neutral-600"], [class~="via-emerald-600"], [class~="via-teal-600"], [class~="via-cyan-600"], [class~="via-sky-600"], [class~="via-blue-600"],
+  [class~="via-indigo-600"], [class~="via-violet-600"], [class~="via-purple-600"], [class~="via-fuchsia-600"], [class~="via-pink-600"], [class~="via-rose-600"],
+  [class~="via-red-600"], [class~="via-green-600"], [class~="via-slate-600"], [class~="via-gray-600"], [class~="via-zinc-600"], [class~="via-stone-600"],
+  [class~="via-neutral-600"], [class~="to-emerald-600"], [class~="to-teal-600"], [class~="to-cyan-600"], [class~="to-sky-600"], [class~="to-blue-600"],
+  [class~="to-indigo-600"], [class~="to-violet-600"], [class~="to-purple-600"], [class~="to-fuchsia-600"], [class~="to-pink-600"], [class~="to-rose-600"],
+  [class~="to-red-600"], [class~="to-green-600"], [class~="to-slate-600"], [class~="to-gray-600"], [class~="to-zinc-600"], [class~="to-stone-600"],
+  [class~="to-neutral-600"] {
+    --on-dark-300:#ffffff; --on-dark-400:#ffffff; --on-dark-500:#f8fafc;
+    --on-dark-emerald:#ffffff; --on-dark-teal:#ffffff; --on-dark-cyan:#ffffff; --on-dark-sky:#ffffff; --on-dark-blue:#ffffff; --on-dark-indigo:#ffffff; --on-dark-violet:#ffffff; --on-dark-purple:#ffffff; --on-dark-fuchsia:#ffffff; --on-dark-pink:#ffffff; --on-dark-rose:#ffffff; --on-dark-red:#ffffff; --on-dark-orange:#ffffff; --on-dark-amber:#ffffff; --on-dark-yellow:#ffffff; --on-dark-lime:#ffffff; --on-dark-green:#ffffff;
+  }
+  [class~="bg-amber-500"], [class~="bg-amber-600"], [class~="bg-orange-500"], [class~="bg-orange-600"], [class~="bg-yellow-500"], [class~="bg-yellow-600"],
+  [class~="bg-lime-500"], [class~="bg-lime-600"], [class~="from-amber-500"], [class~="from-amber-600"], [class~="from-orange-500"], [class~="from-orange-600"],
+  [class~="from-yellow-500"], [class~="from-yellow-600"], [class~="from-lime-500"], [class~="from-lime-600"], [class~="via-amber-500"], [class~="via-amber-600"],
+  [class~="via-orange-500"], [class~="via-orange-600"], [class~="via-yellow-500"], [class~="via-yellow-600"], [class~="via-lime-500"], [class~="via-lime-600"],
+  [class~="to-amber-500"], [class~="to-amber-600"], [class~="to-orange-500"], [class~="to-orange-600"], [class~="to-yellow-500"], [class~="to-yellow-600"],
+  [class~="to-lime-500"], [class~="to-lime-600"] {
+    --on-dark-300:#3b1d02; --on-dark-400:#3b1d02; --on-dark-500:#3b1d02;
+    --on-dark-emerald:#3b1d02; --on-dark-teal:#3b1d02; --on-dark-cyan:#3b1d02; --on-dark-sky:#3b1d02; --on-dark-blue:#3b1d02; --on-dark-indigo:#3b1d02; --on-dark-violet:#3b1d02; --on-dark-purple:#3b1d02; --on-dark-fuchsia:#3b1d02; --on-dark-pink:#3b1d02; --on-dark-rose:#3b1d02; --on-dark-red:#3b1d02; --on-dark-orange:#3b1d02; --on-dark-amber:#3b1d02; --on-dark-yellow:#3b1d02; --on-dark-lime:#3b1d02; --on-dark-green:#3b1d02;
+  }
+  [class~="bg-white"], [class~="bg-emerald-50"], [class~="bg-emerald-100"], [class~="bg-teal-50"], [class~="bg-teal-100"], [class~="bg-cyan-50"],
+  [class~="bg-cyan-100"], [class~="bg-sky-50"], [class~="bg-sky-100"], [class~="bg-blue-50"], [class~="bg-blue-100"], [class~="bg-indigo-50"],
+  [class~="bg-indigo-100"], [class~="bg-violet-50"], [class~="bg-violet-100"], [class~="bg-purple-50"], [class~="bg-purple-100"], [class~="bg-fuchsia-50"],
+  [class~="bg-fuchsia-100"], [class~="bg-pink-50"], [class~="bg-pink-100"], [class~="bg-rose-50"], [class~="bg-rose-100"], [class~="bg-red-50"],
+  [class~="bg-red-100"], [class~="bg-orange-50"], [class~="bg-orange-100"], [class~="bg-amber-50"], [class~="bg-amber-100"], [class~="bg-yellow-50"],
+  [class~="bg-yellow-100"], [class~="bg-lime-50"], [class~="bg-lime-100"], [class~="bg-green-50"], [class~="bg-green-100"], [class~="bg-slate-50"],
+  [class~="bg-slate-100"], [class~="bg-gray-50"], [class~="bg-gray-100"], [class~="bg-zinc-50"], [class~="bg-zinc-100"], [class~="bg-stone-50"],
+  [class~="bg-stone-100"], [class~="bg-neutral-50"], [class~="bg-neutral-100"], [class~="bg-slate-200"], [class~="bg-gray-200"], [class~="bg-zinc-200"],
+  [class~="bg-stone-200"], [class~="bg-neutral-200"] {
+    --on-dark-300:initial; --on-dark-400:initial; --on-dark-500:initial;
+    --on-dark-emerald:initial; --on-dark-teal:initial; --on-dark-cyan:initial; --on-dark-sky:initial; --on-dark-blue:initial; --on-dark-indigo:initial; --on-dark-violet:initial; --on-dark-purple:initial; --on-dark-fuchsia:initial; --on-dark-pink:initial; --on-dark-rose:initial; --on-dark-red:initial; --on-dark-orange:initial; --on-dark-amber:initial; --on-dark-yellow:initial; --on-dark-lime:initial; --on-dark-green:initial;
+  }
+}
+
+@layer utilities {
+  @media screen {
+    /* 1) حد أدنى للأحجام: إلغاء 9-12px (الشارات الصغيرة جداً 12px كحد أدنى).
+       إن وُجد حجم تجاوبي صريح (sm:text-…) فهو المقصود فوق نقطة كسره،
+       ويُطبَّق الحد الأدنى فقط تحتها حتى لا يصغر نص الجوال. */
+    [class*="text-[9px]"]:not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])), [class*="text-[10px]"]:not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])) { font-size: 12px; line-height: 1.4; }
+    [class*="text-[11px]"]:not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])), [class*="text-[12px]"]:not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])) { font-size: 13px; line-height: 1.45; }
+    @media (max-width: 639.98px) {
+      [class*="text-[9px]"][class*="sm:text-"]:not(:where([class*="max-sm:text-"])), [class*="text-[10px]"][class*="sm:text-"]:not(:where([class*="max-sm:text-"])) { font-size: 12px; line-height: 1.4; }
+      [class*="text-[11px]"][class*="sm:text-"]:not(:where([class*="max-sm:text-"])), [class*="text-[12px]"][class*="sm:text-"]:not(:where([class*="max-sm:text-"])) { font-size: 13px; line-height: 1.45; }
+    }
+    @media (max-width: 767.98px) {
+      [class*="text-[9px]"][class*="md:text-"]:not(:where([class*="sm:text-"],[class*="max-md:text-"])), [class*="text-[10px]"][class*="md:text-"]:not(:where([class*="sm:text-"],[class*="max-md:text-"])) { font-size: 12px; line-height: 1.4; }
+      [class*="text-[11px]"][class*="md:text-"]:not(:where([class*="sm:text-"],[class*="max-md:text-"])), [class*="text-[12px]"][class*="md:text-"]:not(:where([class*="sm:text-"],[class*="max-md:text-"])) { font-size: 13px; line-height: 1.45; }
+    }
+    @media (max-width: 1023.98px) {
+      [class*="text-[11px]"][class*="lg:text-"]:not(:where([class*="sm:text-"],[class*="md:text-"],[class*="max-lg:text-"])), [class*="text-[12px]"][class*="lg:text-"]:not(:where([class*="sm:text-"],[class*="md:text-"],[class*="max-lg:text-"])) { font-size: 13px; line-height: 1.45; }
+    }
+
+    /* 5) تهدئة الأوزان وإلغاء تباعد الحروف عن العربية،
+       دون إلغاء وزن/تباعد تجاوبي أو عند المرور صريح */
+    .font-black:not(:where([class*="sm:font-"],[class*="md:font-"],[class*="lg:font-"],[class*="hover:font-"])) { font-weight: 800; }
+    .font-extrabold:not(:where([class*="sm:font-"],[class*="md:font-"],[class*="lg:font-"],[class*="hover:font-"])) { font-weight: 750; }
+    .tracking-wide:not(:where([class*="sm:tracking-"],[class*="md:tracking-"],[class*="lg:tracking-"])),
+    .tracking-wider:not(:where([class*="sm:tracking-"],[class*="md:tracking-"],[class*="lg:tracking-"])),
+    .tracking-widest:not(:where([class*="sm:tracking-"],[class*="md:tracking-"],[class*="lg:tracking-"])) { letter-spacing: 0; }
+
+    /* 2+3) ألوان موحدة على الفاتح: حظر slate-300/400/500 كنص باهت.
+       فوق خلفية داكنة/ملونة تأخذ متغير --on-dark-* الموروث بدلاً من ذلك.
+       :where() يبقي الخصوصية مساوية لصنف اللون، فتتغلب حالات hover: */
+    :where(html:not(.dark)) :is(.text-slate-300,.text-gray-300):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])) { --clarity-fg: var(--on-dark-300, var(--text-muted)); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-slate-400,.text-gray-400):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])) { --clarity-fg: var(--on-dark-400, var(--text-secondary)); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-slate-500,.text-gray-500):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])) { --clarity-fg: var(--on-dark-500, var(--text-secondary)); color: var(--clarity-fg); }
+
+    /* 4) درجات ملونة أغمق (700) للنص الصغير على الفاتح، لكل الألوان؛
+       وفوق الداكن/الملون تأخذ درجة فاتحة من متغير الحاوية */
+    :where(html:not(.dark)) :is(.text-emerald-500,.text-emerald-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-emerald, #047857); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-teal-500,.text-teal-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-teal, #0f766e); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-cyan-500,.text-cyan-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-cyan, #0e7490); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-sky-500,.text-sky-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-sky, #0369a1); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-blue-500,.text-blue-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-blue, #1d4ed8); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-indigo-500,.text-indigo-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-indigo, #4338ca); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-violet-500,.text-violet-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-violet, #6d28d9); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-purple-500,.text-purple-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-purple, #7e22ce); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-fuchsia-500,.text-fuchsia-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-fuchsia, #a21caf); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-pink-500,.text-pink-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-pink, #be185d); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-rose-500,.text-rose-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-rose, #be123c); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-red-500,.text-red-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-red, #b91c1c); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-orange-500,.text-orange-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-orange, #c2410c); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-amber-500,.text-amber-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-amber, #b45309); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-yellow-500,.text-yellow-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-yellow, #a16207); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-lime-500,.text-lime-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-lime, #4d7c0f); color: var(--clarity-fg); }
+    :where(html:not(.dark)) :is(.text-green-500,.text-green-600):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"])) { --clarity-fg: var(--on-dark-green, #15803d); color: var(--clarity-fg); }
+
+    /* ثيمات الوضوح العالي على الفاتح فقط: أغمق بعد، ولكل العناصر.
+       الحارس :not(.dark) يمنع فرض #1e293b على خلفية داكنة (كان يجعل
+       النص الرمادي شبه مخفي عند اجتماع الداكن مع contrast-boost). */
+    html.contrast-boost:not(.dark) :is(.text-slate-300,.text-gray-300):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])),
+    html[data-theme="pure_clarity"]:not(.dark) :is(.text-slate-300,.text-gray-300):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])),
+    html[data-theme="ultra_contrast"]:not(.dark) :is(.text-slate-300,.text-gray-300):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])),
+    html[data-theme="hyper_clarity"]:not(.dark) :is(.text-slate-300,.text-gray-300):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])) { --clarity-fg: var(--on-dark-300, #1e293b); color: var(--clarity-fg); }
+    html.contrast-boost:not(.dark) :is(.text-slate-400,.text-gray-400):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])),
+    html[data-theme="pure_clarity"]:not(.dark) :is(.text-slate-400,.text-gray-400):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])),
+    html[data-theme="ultra_contrast"]:not(.dark) :is(.text-slate-400,.text-gray-400):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])),
+    html[data-theme="hyper_clarity"]:not(.dark) :is(.text-slate-400,.text-gray-400):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])) { --clarity-fg: var(--on-dark-400, #1e293b); color: var(--clarity-fg); }
+    html.contrast-boost:not(.dark) :is(.text-slate-500,.text-gray-500):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])),
+    html[data-theme="pure_clarity"]:not(.dark) :is(.text-slate-500,.text-gray-500):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])),
+    html[data-theme="ultra_contrast"]:not(.dark) :is(.text-slate-500,.text-gray-500):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])),
+    html[data-theme="hyper_clarity"]:not(.dark) :is(.text-slate-500,.text-gray-500):not(:where([class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"],[class*="max-sm:text-"],[class*="max-md:text-"],[class*="max-lg:text-"])) { --clarity-fg: var(--on-dark-500, #1e293b); color: var(--clarity-fg); }
+  }
+}
+
+/* استثناء الخلفيات الداكنة/الملونة (فاتح + وضوح عالٍ): قواعد
+   contrast-boost القديمة غير المُطبَّقة تفرض رمادياً داكناً على
+   p/span/div، فهذه القاعدة غير المُطبَّقة تعيد لون --clarity-fg
+   المحسوب في الطبقة أعلاه من متغير حاوية الخلفية (فاتح فوق الداكن،
+   و#1e293b فوق الفاتح). تستثني الألوان التجاوبية/الحالات. */
+@media screen {
+  html:not(.dark):is(.contrast-boost,[data-theme="pure_clarity"],[data-theme="ultra_contrast"],[data-theme="hyper_clarity"])
+    :is(p,span,div):is(.text-slate-300,.text-gray-300,.text-slate-400,.text-gray-400,.text-slate-500,.text-gray-500):not(:where([class*="hover:text-"],[class*="focus:text-"],[class*="active:text-"],[class*="group-hover:text-"],[class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"],[class*="xl:text-"])) { color: var(--clarity-fg); }
+}
+
+/* ========================================================
+   الداكن + الوضوح العالي (contrast-boost مع .dark):
+   قواعد contrast-boost القديمة كُتبت للفاتح (نص #334155/#09090b،
+   حقول بيضاء، ترويسات جداول فاتحة) فكانت تُخفي النص على الداكن.
+   هنا نسخة داكنة صريحة بألوان فاتحة عالية التباين، غير مُطبَّقة
+   وبأولوية قصوى حيث القديمة كذلك. تستثني dark:text- الصريح
+   والألوان التجاوبية/الحالات حتى لا تلغي مقصد المكوّن.
    ======================================================== */
 @media screen {
-  /* 1) حد أدنى للأحجام: إلغاء 10-11px (الشارات الصغيرة جداً تبقى 12px كحد أدنى) */
-  [class*="text-[9px]"], [class*="text-[10px]"] { font-size: 12px; line-height: 1.4; }
-  [class*="text-[11px]"], [class*="text-[12px]"] { font-size: 13px; line-height: 1.45; }
-
-  /* 5) تهدئة الأوزان وإلغاء تباعد الحروف عن العربية */
-  .font-black { font-weight: 800; }
-  .font-extrabold { font-weight: 750; }
-  .tracking-wide, .tracking-wider, .tracking-widest { letter-spacing: 0; }
-
-  /* 2+3) ألوان موحدة على الفاتح: حظر slate-300/400 كنص باهت */
-  html:not(.dark) .text-slate-300, html:not(.dark) .text-gray-300 { color: var(--text-muted); }
-  html:not(.dark) .text-slate-400, html:not(.dark) .text-gray-400,
-  html:not(.dark) .text-slate-500, html:not(.dark) .text-gray-500 { color: var(--text-secondary); }
-
-  /* 4) درجات ملونة أغمق للنص الصغير على الفاتح */
-  html:not(.dark) .text-emerald-500, html:not(.dark) .text-emerald-600 { color: #047857; }
-  html:not(.dark) .text-teal-500, html:not(.dark) .text-teal-600 { color: #0f766e; }
-  html:not(.dark) .text-cyan-500, html:not(.dark) .text-cyan-600 { color: #0e7490; }
-  html:not(.dark) .text-amber-500, html:not(.dark) .text-amber-600 { color: #b45309; }
-  html:not(.dark) .text-sky-500, html:not(.dark) .text-sky-600 { color: #0369a1; }
-
-  /* ثيمات الوضوح العالي: أغمق بعد، ولكل العناصر لا p/span/div فقط */
-  html.contrast-boost :is(.text-slate-300,.text-slate-400,.text-slate-500,.text-gray-300,.text-gray-400,.text-gray-500),
-  html[data-theme="pure_clarity"] :is(.text-slate-300,.text-slate-400,.text-slate-500,.text-gray-300,.text-gray-400,.text-gray-500),
-  html[data-theme="ultra_contrast"] :is(.text-slate-300,.text-slate-400,.text-slate-500,.text-gray-300,.text-gray-400,.text-gray-500),
-  html[data-theme="hyper_clarity"] :is(.text-slate-300,.text-slate-400,.text-slate-500,.text-gray-300,.text-gray-400,.text-gray-500) { color: #1e293b; }
-
-  /* استثناء: النص الفاتح مقصود داخل الترويسات/الأزرار الداكنة في الثيم الفاتح */
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) :is(.text-slate-300,.text-gray-300),
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]):is(.text-slate-300,.text-gray-300) { color: #cbd5e1; }
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) :is(.text-slate-400,.text-gray-400),
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]):is(.text-slate-400,.text-gray-400) { color: #94a3b8; }
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) :is(.text-slate-500,.text-gray-500),
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]):is(.text-slate-500,.text-gray-500) { color: #a3b2c8; }
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) :is(.text-emerald-500,.text-emerald-600),
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]):is(.text-emerald-500,.text-emerald-600) { color: #34d399; }
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) :is(.text-teal-500,.text-teal-600),
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]):is(.text-teal-500,.text-teal-600) { color: #2dd4bf; }
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) :is(.text-cyan-500,.text-cyan-600),
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]):is(.text-cyan-500,.text-cyan-600) { color: #22d3ee; }
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) :is(.text-amber-500,.text-amber-600),
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]):is(.text-amber-500,.text-amber-600) { color: #fbbf24; }
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]) :is(.text-sky-500,.text-sky-600),
-  html:not(.dark) :is([class~="bg-slate-950"],[class~="bg-slate-900"],[class~="bg-slate-800"],[class~="bg-black"],[class~="from-slate-900"],[class~="from-slate-800"],[class~="bg-emerald-700"],[class~="bg-emerald-800"],[class~="bg-teal-700"],[class~="bg-teal-800"],[class~="bg-sky-700"],[class~="bg-cyan-700"],[class~="bg-indigo-700"],[class~="bg-violet-700"],[class~="bg-rose-700"],[class~="bg-red-700"],[class~="bg-amber-700"]):is(.text-sky-500,.text-sky-600) { color: #38bdf8; }
+  html.dark.contrast-boost {
+    --text-primary: #f8fafc; --text-secondary: #cbd5e1; --text-muted: #a3b2c8;
+    --text-dark: #ffffff; --text-body: #f1f5f9; --border-strong: #64748b;
+    --focus-ring: #2dd4bf;
+  }
+  html.dark.contrast-boost :is(.text-slate-300,.text-gray-300):not(:where([class*="dark:text-"],[class*="hover:text-"],[class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"])) { color: #f1f5f9; }
+  html.dark.contrast-boost :is(.text-slate-400,.text-gray-400,.text-slate-500,.text-gray-500):not(:where([class*="dark:text-"],[class*="hover:text-"],[class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"])) { color: #cbd5e1; }
+  html.dark.contrast-boost :is(.text-slate-600,.text-gray-600,.text-slate-700,.text-gray-700):not(:where([class*="dark:text-"],[class*="hover:text-"],[class*="sm:text-"],[class*="md:text-"],[class*="lg:text-"])) { color: #e2e8f0; }
+  html.dark.contrast-boost input:not([type="button"]):not([type="submit"]),
+  html.dark.contrast-boost select,
+  html.dark.contrast-boost textarea {
+    color: #f1f5f9 !important; background-color: #0b1220 !important;
+    border-color: #64748b !important;
+  }
+  html.dark.contrast-boost input::placeholder,
+  html.dark.contrast-boost textarea::placeholder { color: #a3b2c8 !important; opacity: 1; }
+  html.dark.contrast-boost table th {
+    color: #f1f5f9 !important; background-color: #172036 !important;
+    border-bottom: 2px solid #475569 !important;
+  }
+  html.dark.contrast-boost table td {
+    color: #e2e8f0 !important; border-bottom: 1px solid #2a3650 !important;
+  }
+  html.dark.contrast-boost button.bg-white:hover,
+  html.dark.contrast-boost button.bg-slate-50:hover,
+  html.dark.contrast-boost button.bg-slate-100:hover {
+    background-color: #172036; border-color: #64748b; color: #f1f5f9 !important;
+  }
+  html.dark.contrast-boost table td button:hover {
+    background-color: #1e293b; border-color: #64748b;
+  }
+  html.dark.contrast-boost table td button[class*="text-cyan-"] {
+    color: #7dd3fc !important; background-color: #082f3a !important; border-color: #0369a1 !important;
+  }
+  html.dark.contrast-boost table td button[class*="text-rose-"] {
+    color: #fda4af !important; background-color: #3f0d1a !important; border-color: #be123c !important;
+  }
 }
 
 /* حقول وتسميات وجداول بدون حجم صريح: أساسي 14px / ثانوي 13px
-   (في طبقة utilities بأولوية عنصر، فتتغلب عليها أصناف text-* الصريحة) */
+   (طبقة base/utilities بأولوية عنصر، فتتغلب عليها أصناف text-*
+   الصريحة والتجاوبية؛ شاشة فقط حتى لا تكبر طباعة الإيصال) */
 @layer utilities {
-  input, select, textarea { font-size: 0.875rem; line-height: 1.5; }
+  @media screen { input, select, textarea { font-size: 0.875rem; line-height: 1.5; } }
 }
 @layer base {
-  label { font-size: 0.8125rem; line-height: 1.45; }
-  table td, table th, small { font-size: 0.8125rem; line-height: 1.45; }
+  @media screen {
+    label { font-size: 0.8125rem; line-height: 1.45; }
+    table td, table th, small { font-size: 0.8125rem; line-height: 1.45; }
+  }
 }
 
-/* 6) placeholder واضح بكل الثيمات */
-input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1; font-weight: 500; }
-.dark input::placeholder, .dark textarea::placeholder { color: #94a3b8; opacity: 1; }
-.dark .text-slate-300, .dark .text-gray-300 { color: #cbd5e1; }
+@media screen {
+  /* 6) placeholder واضح بكل الثيمات */
+  input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1; font-weight: 500; }
+  .dark input::placeholder, .dark textarea::placeholder { color: #94a3b8; opacity: 1; }
+  .dark .text-slate-300, .dark .text-gray-300 { color: #cbd5e1; }
 
-/* 7) زر/حقل معطل واضح بدل الشفافية (سطر السبب يضاف في المكونات) */
-button:disabled {
-  opacity: 1; background-image: none; background-color: #e2e8f0;
-  color: var(--text-secondary); box-shadow: none; cursor: not-allowed;
-}
-button:disabled * { color: var(--text-secondary); }
-input:disabled, select:disabled, textarea:disabled {
-  opacity: 1; background-color: #f1f5f9; color: var(--text-secondary); cursor: not-allowed;
-}
-.dark button:disabled { background-color: #1e293b; color: #cbd5e1; }
-.dark button:disabled * { color: #cbd5e1; }
-.dark input:disabled, .dark select:disabled, .dark textarea:disabled {
-  background-color: #172036; color: #cbd5e1;
+  /* 7) زر/حقل معطل واضح بدل الشفافية (سطر السبب يضاف في المكونات) */
+  button:disabled {
+    opacity: 1; background-image: none; background-color: #e2e8f0;
+    color: var(--text-secondary); box-shadow: none; cursor: not-allowed;
+  }
+  button:disabled * { color: var(--text-secondary); }
+  input:disabled, select:disabled, textarea:disabled {
+    opacity: 1; background-color: #f1f5f9; color: var(--text-secondary); cursor: not-allowed;
+  }
+  .dark button:disabled { background-color: #1e293b; color: #cbd5e1; }
+  .dark button:disabled * { color: #cbd5e1; }
+  .dark input:disabled, .dark select:disabled, .dark textarea:disabled {
+    background-color: #172036; color: #cbd5e1;
+  }
+
+  /* 8) حلقة تركيز موحدة وواضحة عند التنقل بلوحة المفاتيح */
+  :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .dark :focus-visible { outline-color: #2dd4bf; }
 }
 
-/* 8) حلقة تركيز موحدة وواضحة عند التنقل بلوحة المفاتيح */
-:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.dark :focus-visible { outline-color: #2dd4bf; }
+/* ========================================================
+   الطباعة (إيصال/كشف حساب/تقارير): معزولة عن الشاشة والثيمات.
+   حبر داكن على أبيض دائماً حتى لو الثيم داكن أو الوضوح عالٍ،
+   بلا خلفيات ثقيلة، وبلا ترويسة/شريط جانبي/تنقل جوال.
+   الملصقات تُطبع من نافذة مستقلة بأنماطها الخاصة في
+   PrintReceiptModal، فلا تتأثر بهذه القواعد.
+   ======================================================== */
+@media print {
+  html, body { background: #ffffff !important; color: #111827 !important; }
+  header, aside, nav, .no-print { display: none !important; }
+  .print-only { display: block !important; }
+  /* إلغاء خلفيات الثيم الداكن/الملونة الثقيلة مع إبقاء ترويسة جدول خفيفة */
+  body * {
+    background-color: transparent !important; background-image: none !important;
+    box-shadow: none !important; text-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+  table thead, table th { background-color: #f1f5f9 !important; }
+  /* حبر مقروء: الرمادي الفاتح والأبيض (كان فوق داكن) يصبح داكناً،
+     والألوان الدلالية تبقى بدرجة 700 الداكنة */
+  body :is(.text-white,.text-slate-100,.text-slate-200,.text-slate-300,.text-slate-400,.text-gray-300,.text-gray-400) { color: #374151 !important; }
+  body :is(.text-slate-500,.text-slate-600,.text-gray-500,.text-gray-600) { color: #1f2937 !important; }
+  body :is(.text-slate-700,.text-slate-800,.text-slate-900,.text-slate-950,.text-black,.text-gray-700,.text-gray-800,.text-gray-900) { color: #111827 !important; }
+  body :is(.text-emerald-500,.text-emerald-600,.text-emerald-700,.text-teal-500,.text-teal-600,.text-teal-700,.text-green-600,.text-green-700) { color: #047857 !important; }
+  body :is(.text-rose-500,.text-rose-600,.text-rose-700,.text-red-500,.text-red-600,.text-red-700) { color: #be123c !important; }
+  body :is(.text-amber-500,.text-amber-600,.text-amber-700,.text-orange-600,.text-orange-700) { color: #b45309 !important; }
+  body :is(.text-cyan-500,.text-cyan-600,.text-cyan-700,.text-sky-500,.text-sky-600,.text-sky-700,.text-blue-600,.text-blue-700,.text-indigo-600,.text-indigo-700) { color: #0369a1 !important; }
+  table th, table td { border-color: #9ca3af !important; font-size: 12px !important; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; }
+  /* إيصال حراري 80mm: حجم طباعة ثابت لا يتأثر بحدود أحجام الشاشة */
+  .receipt-print {
+    width: 80mm !important; max-width: 100% !important; margin: 0 auto !important;
+    font-size: 12px !important; color: #000000 !important; background: #ffffff !important;
+  }
+  .receipt-print .text-xs { font-size: 12px !important; }
+  .receipt-print [class*="text-[11px]"] { font-size: 11px !important; }
+  #printable-statement { color: #111827 !important; background: #ffffff !important; }
+  /* عند فتح نافذة إيصال/كشف: اطبع المنطقة القابلة للطباعة وحدها
+     (كانت محجوبة داخل غلاف .no-print فيُطبع التطبيق خلفها).
+     :has يبقي طباعة التقارير العادية كما هي عند غياب النافذة. */
+  body:has(.receipt-print) *, body:has(#printable-statement) * { visibility: hidden; }
+  body:has(.receipt-print) .receipt-print, body:has(.receipt-print) .receipt-print *,
+  body:has(#printable-statement) #printable-statement, body:has(#printable-statement) #printable-statement * { visibility: visible; }
+  .no-print:has(.receipt-print), .no-print:has(#printable-statement) {
+    display: block !important; position: static !important; background: transparent !important;
+  }
+  div:has(.receipt-print), div:has(#printable-statement) {
+    position: static !important; max-height: none !important; overflow: visible !important;
+    background: transparent !important; border: none !important;
+  }
+  .receipt-print, #printable-statement {
+    position: absolute !important; top: 0 !important; inset-inline: 0 !important;
+    max-height: none !important; overflow: visible !important;
+  }
+}

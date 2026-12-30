@@ -67,23 +67,6 @@ import {
   validateStocktakeCounts,
 } from '../services/inventoryService';
 import { planSale } from '../services/posService';
-import {
-  applyDraftOverrides,
-  buildPurchaseDraft,
-  computeAlerts,
-  draftTotal,
-  effectiveStock,
-  expiryDaysLeft,
-  jerusalemDateString,
-  parseDaysInput,
-  parseQtyInput,
-  purchaseDraftToCsv,
-  purchaseDraftToWhatsAppText,
-  salesRateByMedicine,
-  summarizeAlerts,
-  tryCopyText,
-} from '../services/alertsService';
-import type { StockMovement } from '../types';
 
 export async function runAllTests(): Promise<{ passed: number; failed: number; results: string[] }> {
   let passed = 0;
@@ -353,113 +336,6 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   const withBatches = (over: Partial<Medicine> = {}, batches: any[] = []): Medicine =>
     recomputeAggregates({ ...med0(over), batches: batches.map((b, i) => ({ id: `b${i + 1}`, receivedAt: '2026-01-01', ...b })) } as Medicine);
 
-  results.push('\n[I1] التشغيلات والحقول المجمّعة:');
-  const legacyMed = normalizeMedicine(med0({ stockQuantity: 7, purchasePrice: 12, batchNumber: 'L1', expiryDate: '2027-05-01' }));
-  assert((legacyMed.batches || []).length === 1 && legacyMed.batches![0].quantity === 7, 'ترحيل صنف قديم إلى تشغيلة واحدة');
-  assert(legacyMed.stockQuantity === 7 && legacyMed.expiryDate === '2027-05-01' && legacyMed.purchasePrice === 12, 'الحقول المجمّعة تطابق البيانات القديمة');
-  const two = withBatches({}, [
-    { batchNumber: 'A', expiryDate: '2027-03-01', quantity: 3, purchasePrice: 10 },
-    { batchNumber: 'B', expiryDate: '2028-03-01', quantity: 5, purchasePrice: 14 },
-  ]);
-  assert(two.stockQuantity === 8 && two.expiryDate === '2027-03-01' && two.batchNumber === 'A', 'المجموع وأقرب انتهاء ورقم التشغيلة');
-  assert(two.purchasePrice === 12.5, 'متوسط التكلفة المرجّح (3×10 + 5×14) ÷ 8 = 12.5');
-
-  results.push('\n[I2] الصرف بنظام الأقدم انتهاءً أولاً (FEFO):');
-  const f1 = sellFromMedicine(two, 4, 'pack', TODAY);
-  assert(f1.ok && f1.medicine!.batches![0].quantity === 0 && f1.medicine!.batches![1].quantity === 4, 'بيع 4: تُستنفد الأقدم (3) ثم 1 من التالية');
-  assert(f1.allocations.length === 2 && f1.allocations[0].batchNumber === 'A' && f1.allocations[0].packs === 3, 'تخصيصات الدفعات مسجّلة');
-  assert(f1.lineCost === 44, 'تكلفة السطر = 3×10 + 1×14 = 44');
-  assert(f1.medicine!.expiryDate === '2028-03-01' && f1.medicine!.stockQuantity === 4, 'تتحدّث المجاميع بعد البيع');
-  const exp = withBatches({}, [
-    { batchNumber: 'OLD', expiryDate: '2026-01-01', quantity: 10, purchasePrice: 5 },
-    { batchNumber: 'NEW', expiryDate: '2028-01-01', quantity: 2, purchasePrice: 5 },
-  ]);
-  assert(availableQuantity(exp, 'pack', TODAY) === 2, 'المنتهي لا يُحسب ضمن المتاح للبيع');
-  assert(!sellFromMedicine(exp, 3, 'pack', TODAY).ok, 'رفض بيع كمية تستلزم تشغيلة منتهية');
-  assert(sellFromMedicine(exp, 2, 'pack', TODAY).ok, 'بيع المتاح الصالح فقط');
-  assert(!sellFromMedicine(two, 0, 'pack', TODAY).ok && !sellFromMedicine(two, 1.5, 'pack', TODAY).ok, 'رفض الكميات الصفرية والكسرية');
-
-  results.push('\n[I3] البيع بالوحدة الصغرى (شريط/حبة):');
-  const strip = withBatches({ unitsPerPack: 3, subUnitName: 'شريط', sellPrice: 30 }, [
-    { batchNumber: 'S1', expiryDate: '2028-01-01', quantity: 2, purchasePrice: 15 },
-  ]);
-  const s1r = sellFromMedicine(strip, 2, 'sub', TODAY);
-  assert(s1r.ok && s1r.medicine!.stockQuantity === 1 && s1r.medicine!.looseUnits === 1, 'بيع شريطين: تُفتح عبوة ويبقى شريط سائب');
-  assert(s1r.packsDelta === -1 && s1r.unitsDelta === 1, 'حركة: -1 عبوة، +1 وحدة سائبة');
-  assert(s1r.lineCost === 10, 'تكلفة شريطين = 2 × (15÷3) = 10');
-  const s2r = sellFromMedicine(s1r.medicine!, 1, 'sub', TODAY);
-  assert(s2r.ok && s2r.medicine!.stockQuantity === 1 && s2r.medicine!.looseUnits === 0, 'بيع الشريط السائب لا يفتح عبوة جديدة');
-  const s3r = sellFromMedicine(s1r.medicine!, 4, 'sub', TODAY);
-  assert(s3r.ok && s3r.medicine!.stockQuantity === 0 && s3r.medicine!.looseUnits === 0, 'بيع 4 أشرطة: 1 سائب + عبوة كاملة (3)');
-  assert(!sellFromMedicine(s1r.medicine!, 5, 'sub', TODAY).ok, 'رفض بيع وحدات أكثر من المتاح (4 فقط)');
-  assert(availableQuantity(s1r.medicine!, 'sub', TODAY) === 4, 'المتاح بالوحدات = عبوة×3 + سائب 1 = 4');
-  assert(!sellFromMedicine(two, 1, 'sub', TODAY).ok, 'صنف بلا تجزئة لا يُباع بالوحدة الصغرى');
-
-  results.push('\n[I4] الشراء والتسويات:');
-  const rc = receiveBatch(two, { batchNumber: 'A', expiryDate: '2027-03-01', quantity: 5, unitCost: 20 });
-  assert(rc.batches!.length === 2 && rc.batches![0].quantity === 8 && rc.batches![0].purchasePrice === 16.25, 'دمج تشغيلة بنفس الرقم والتاريخ بمتوسط مرجّح (3×10 + 5×20) ÷ 8 = 16.25');
-  const rc2 = receiveBatch(two, { batchNumber: 'C', expiryDate: '2029-01-01', quantity: 4, unitCost: 9 });
-  assert(rc2.batches!.length === 3 && rc2.stockQuantity === 12, 'تشغيلة جديدة تُضاف');
-  assert(!removeFromBatch(two, 'b1', 99).ok && removeFromBatch(two, 'b1', 2).ok, 'منع إنقاص أكثر من المتاح');
-  const sb = setBatchQuantity(two, 'b2', 3);
-  assert(!!sb && sb.delta === -2 && sb.medicine.stockQuantity === 6, 'تسوية الجرد تحسب الفرق (-2)');
-  const net = applySaleToMedicines([two], [{ medicineId: 'p1', medicineName: 'x', quantity: 4, unitPrice: 30, subtotal: 120 }], { invoiceNumber: 'INV-1', actor: 'اختبار', today: TODAY });
-  assert(net.failures.length === 0 && net.medicines[0].stockQuantity === 4 && net.movements.length === 1 && net.movements[0].packsDelta === -4 && net.movements[0].reference === 'INV-1', 'تطبيق الفاتورة يخصم ويولّد حركة مخزون');
-
-  results.push('\n[I5] البحث والبدائل:');
-  assert(normalizeSearch('أَموكسيسيلين') === normalizeSearch('اموكسيسيلين'), 'البحث يتجاهل التشكيل والهمزة');
-  assert(normalizeSearch('حبوب منع الحمل') === normalizeSearch('حبوب منع الحمل') && normalizeSearch('مرهم ة') === normalizeSearch('مرهم ه'), 'توحيد التاء المربوطة');
-  assert(normalizeSearch('١٢٣') === '123', 'تحويل الأرقام العربية');
-  assert(matchesQuery(two, 'اوجمنتين شرق') && !matchesQuery(two, 'بنادول'), 'البحث بكلمات متعددة في أكثر من حقل');
-  const alts = alternativesFor(med0({ id: 'x', genericName: 'Paracetamol' }), [
-    med0({ id: 'x', genericName: 'Paracetamol' }),
-    withBatches({ id: 'y', tradeName: 'أدول', genericName: 'paracetamol', sellPrice: 8 }, [{ batchNumber: '1', expiryDate: '2028-01-01', quantity: 5, purchasePrice: 4 }]),
-    withBatches({ id: 'z', tradeName: 'بنادول', genericName: 'PARACETAMOL', sellPrice: 12 }, [{ batchNumber: '1', expiryDate: '2028-01-01', quantity: 5, purchasePrice: 6 }]),
-    withBatches({ id: 'w', tradeName: 'فارغ', genericName: 'Paracetamol', sellPrice: 5 }, [{ batchNumber: '1', expiryDate: '2028-01-01', quantity: 0, purchasePrice: 3 }]),
-  ], TODAY);
-  assert(alts.length === 2 && alts[0].id === 'y', 'البدائل: نفس المادة الفعالة، بمخزون، الأرخص أولاً');
-
-  results.push('\n[I6] الصلاحية والنواقص والقيمة:');
-  const e1 = expiringBatches([withBatches({ id: 'e1', manufacturer: 'الشرق' }, [
-    { batchNumber: 'X', expiryDate: '2026-12-01', quantity: 4, purchasePrice: 10 },
-    { batchNumber: 'Y', expiryDate: '2026-09-01', quantity: 2, purchasePrice: 10 },
-    { batchNumber: 'Z', expiryDate: '2030-01-01', quantity: 9, purchasePrice: 10 },
-  ])], 90, TODAY);
-  assert(e1.length === 2 && e1[0].batch.batchNumber === 'Y' && e1[0].daysLeft < 0, 'تشغيلات قريبة الانتهاء/المنتهية مرتبة');
-  assert(groupByManufacturer(e1)['الشرق'].length === 2 && e1[1].value === 40, 'تجميع حسب الشركة وقيمة التكلفة');
-  const salesH: SaleInvoice[] = [{ id: 's', invoiceNumber: 'INV-1', date: '2026-10-15 10:00', items: [{ medicineId: 'r1', medicineName: 'أ', quantity: 30, unitPrice: 5, subtotal: 150 }] } as any];
-  const rs = reorderSuggestions([withBatches({ id: 'r1', tradeName: 'أ', minQuantity: 5 }, [{ batchNumber: '1', expiryDate: '2028-01-01', quantity: 4, purchasePrice: 3 }])], salesH, { today: TODAY });
-  assert(rs.length === 1 && rs[0].suggestedQty === 26 && rs[0].estimatedCost === 78, 'اقتراح الطلب: معدل 1/يوم × 30 يوماً - المخزون 4 = 26');
-  const iv = inventoryValue([two]);
-  assert(iv.cost === 100 && iv.retail === 240, 'قيمة المخزون بالتكلفة (3×10+5×14=100) وبسعر البيع (8×30=240)');
-  assert(lineCostOf({ medicineId: 'p1', medicineName: '', quantity: 2, unitPrice: 1, subtotal: 2, lineCost: 7 }, two) === 7, 'الربح يعتمد تكلفة اللقطة المسجّلة وقت البيع');
-  assert(lineCostOf({ medicineId: 'p1', medicineName: '', quantity: 2, unitPrice: 1, subtotal: 2 }, two) === 25, 'الفواتير القديمة تعتمد التكلفة الحالية');
-
-  results.push('\n[I7] تخطيط البيع (الخصم، الوصفات، الخسارة):');
-  const baseItem = (q: number, price = 30): InvoiceItem => ({ medicineId: 'p1', medicineName: 'أوجمنتين', quantity: q, unitPrice: price, subtotal: q * price });
-  const okPlan = planSale({ items: [baseItem(1)], medicines: [two], discountInput: 0, taxRate: 0, paid: 30, role: 'pharmacist', today: TODAY });
-  assert(okPlan.ok && okPlan.items[0].lineCost === 10 && okPlan.items[0].allocations!.length === 1, 'بيع سليم يسجّل تكلفة وتخصيص التشغيلة');
-  const disc = planSale({ items: [baseItem(2)], medicines: [two], discountInput: 12, taxRate: 0, paid: 48, role: 'pharmacist', maxDiscountPercent: 10, today: TODAY });
-  assert(!disc.ok && disc.errors.some(e => e.includes('الحد المسموح')), 'الصيدلي لا يتجاوز الحد الأقصى للخصم (10%)');
-  const discAdmin = planSale({ items: [baseItem(2)], medicines: [two], discountInput: 12, taxRate: 0, paid: 48, role: 'admin', maxDiscountPercent: 10, today: TODAY });
-  assert(discAdmin.ok, 'المدير بلا حد للخصم');
-  const loss = planSale({ items: [baseItem(1, 5)], medicines: [two], discountInput: 0, taxRate: 0, paid: 5, role: 'pharmacist', today: TODAY });
-  assert(!loss.ok && loss.errors.some(e => e.includes('بخسارة')), 'منع الصيدلي من البيع بأقل من التكلفة');
-  const lossAdmin = planSale({ items: [baseItem(1, 5)], medicines: [two], discountInput: 0, taxRate: 0, paid: 5, role: 'admin', today: TODAY });
-  assert(lossAdmin.ok && lossAdmin.warnings.length === 1, 'المدير يُحذَّر فقط عند البيع بخسارة');
-  const rxMed = withBatches({ requiresPrescription: true }, [{ batchNumber: 'R', expiryDate: '2028-01-01', quantity: 5, purchasePrice: 10 }]);
-  const noRx = planSale({ items: [baseItem(1)], medicines: [rxMed], discountInput: 0, taxRate: 0, paid: 30, role: 'pharmacist', today: TODAY });
-  assert(!noRx.ok && noRx.needsPrescription && noRx.errors.some(e => e.includes('وصفة')), 'دواء بوصفة يتطلب بيانات المريض والطبيب');
-  const withRx = planSale({ items: [baseItem(1)], medicines: [rxMed], discountInput: 0, taxRate: 0, paid: 30, role: 'pharmacist', prescription: { patientName: 'أحمد', doctorName: 'د. سمير' }, today: TODAY });
-  assert(withRx.ok, 'قبول البيع عند إدخال بيانات الوصفة');
-  const ctrlMed = withBatches({ isControlled: true }, [{ batchNumber: 'C', expiryDate: '2028-01-01', quantity: 5, purchasePrice: 10 }]);
-  const noNum = planSale({ items: [baseItem(1)], medicines: [ctrlMed], discountInput: 0, taxRate: 0, paid: 30, role: 'pharmacist', prescription: { patientName: 'أحمد', doctorName: 'د. سمير' }, today: TODAY });
-  assert(!noNum.ok && noNum.errors.some(e => e.includes('رقم الوصفة')), 'الخاضع للرقابة يتطلب رقم الوصفة');
-  const twoLines = planSale({ items: [baseItem(5), baseItem(4)], medicines: [two], discountInput: 0, taxRate: 0, paid: 270, role: 'admin', today: TODAY });
-  assert(!twoLines.ok, 'سطران لنفس الصنف يتجاوزان معاً المخزون (8) فيُرفضان');
-  const minPrice = planSale({ items: [baseItem(1, 20)], medicines: [{ ...two, minSellPrice: 25 }], discountInput: 0, taxRate: 0, paid: 20, role: 'admin', today: TODAY });
-  assert(!minPrice.ok && minPrice.errors.some(e => e.includes('الحد الأدنى')), 'احترام الحد الأدنى لسعر الصنف');
-
   results.push('\n[I8] التنبيهات الذكية ومسودة طلب الشراء:');
   const recent = { receivedAt: '2026-10-20' };
   const alertMeds = [
@@ -666,6 +542,114 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   assert(!(await tryCopyText('طلبية', async () => { throw new Error('denied'); })), 'فشل النسخ = false لا نجاح كاذب');
   assert(!(await tryCopyText('طلبية', null)), 'غياب وسيلة نسخ = false لعرض البديل اليدوي');
   assert(buildPurchaseDraft([negMed], negSales, { today: dawn }).generatedAt === '2026-12-30', 'تاريخ توليد المسودة بتوقيت القدس فجراً');
+
+
+  results.push('\n[I1] التشغيلات والحقول المجمّعة:');
+  const legacyMed = normalizeMedicine(med0({ stockQuantity: 7, purchasePrice: 12, batchNumber: 'L1', expiryDate: '2027-05-01' }));
+  assert((legacyMed.batches || []).length === 1 && legacyMed.batches![0].quantity === 7, 'ترحيل صنف قديم إلى تشغيلة واحدة');
+  assert(legacyMed.stockQuantity === 7 && legacyMed.expiryDate === '2027-05-01' && legacyMed.purchasePrice === 12, 'الحقول المجمّعة تطابق البيانات القديمة');
+  const two = withBatches({}, [
+    { batchNumber: 'A', expiryDate: '2027-03-01', quantity: 3, purchasePrice: 10 },
+    { batchNumber: 'B', expiryDate: '2028-03-01', quantity: 5, purchasePrice: 14 },
+  ]);
+  assert(two.stockQuantity === 8 && two.expiryDate === '2027-03-01' && two.batchNumber === 'A', 'المجموع وأقرب انتهاء ورقم التشغيلة');
+  assert(two.purchasePrice === 12.5, 'متوسط التكلفة المرجّح (3×10 + 5×14) ÷ 8 = 12.5');
+
+  results.push('\n[I2] الصرف بنظام الأقدم انتهاءً أولاً (FEFO):');
+  const f1 = sellFromMedicine(two, 4, 'pack', TODAY);
+  assert(f1.ok && f1.medicine!.batches![0].quantity === 0 && f1.medicine!.batches![1].quantity === 4, 'بيع 4: تُستنفد الأقدم (3) ثم 1 من التالية');
+  assert(f1.allocations.length === 2 && f1.allocations[0].batchNumber === 'A' && f1.allocations[0].packs === 3, 'تخصيصات الدفعات مسجّلة');
+  assert(f1.lineCost === 44, 'تكلفة السطر = 3×10 + 1×14 = 44');
+  assert(f1.medicine!.expiryDate === '2028-03-01' && f1.medicine!.stockQuantity === 4, 'تتحدّث المجاميع بعد البيع');
+  const exp = withBatches({}, [
+    { batchNumber: 'OLD', expiryDate: '2026-01-01', quantity: 10, purchasePrice: 5 },
+    { batchNumber: 'NEW', expiryDate: '2028-01-01', quantity: 2, purchasePrice: 5 },
+  ]);
+  assert(availableQuantity(exp, 'pack', TODAY) === 2, 'المنتهي لا يُحسب ضمن المتاح للبيع');
+  assert(!sellFromMedicine(exp, 3, 'pack', TODAY).ok, 'رفض بيع كمية تستلزم تشغيلة منتهية');
+  assert(sellFromMedicine(exp, 2, 'pack', TODAY).ok, 'بيع المتاح الصالح فقط');
+  assert(!sellFromMedicine(two, 0, 'pack', TODAY).ok && !sellFromMedicine(two, 1.5, 'pack', TODAY).ok, 'رفض الكميات الصفرية والكسرية');
+
+  results.push('\n[I3] البيع بالوحدة الصغرى (شريط/حبة):');
+  const strip = withBatches({ unitsPerPack: 3, subUnitName: 'شريط', sellPrice: 30 }, [
+    { batchNumber: 'S1', expiryDate: '2028-01-01', quantity: 2, purchasePrice: 15 },
+  ]);
+  const s1r = sellFromMedicine(strip, 2, 'sub', TODAY);
+  assert(s1r.ok && s1r.medicine!.stockQuantity === 1 && s1r.medicine!.looseUnits === 1, 'بيع شريطين: تُفتح عبوة ويبقى شريط سائب');
+  assert(s1r.packsDelta === -1 && s1r.unitsDelta === 1, 'حركة: -1 عبوة، +1 وحدة سائبة');
+  assert(s1r.lineCost === 10, 'تكلفة شريطين = 2 × (15÷3) = 10');
+  const s2r = sellFromMedicine(s1r.medicine!, 1, 'sub', TODAY);
+  assert(s2r.ok && s2r.medicine!.stockQuantity === 1 && s2r.medicine!.looseUnits === 0, 'بيع الشريط السائب لا يفتح عبوة جديدة');
+  const s3r = sellFromMedicine(s1r.medicine!, 4, 'sub', TODAY);
+  assert(s3r.ok && s3r.medicine!.stockQuantity === 0 && s3r.medicine!.looseUnits === 0, 'بيع 4 أشرطة: 1 سائب + عبوة كاملة (3)');
+  assert(!sellFromMedicine(s1r.medicine!, 5, 'sub', TODAY).ok, 'رفض بيع وحدات أكثر من المتاح (4 فقط)');
+  assert(availableQuantity(s1r.medicine!, 'sub', TODAY) === 4, 'المتاح بالوحدات = عبوة×3 + سائب 1 = 4');
+  assert(!sellFromMedicine(two, 1, 'sub', TODAY).ok, 'صنف بلا تجزئة لا يُباع بالوحدة الصغرى');
+
+  results.push('\n[I4] الشراء والتسويات:');
+  const rc = receiveBatch(two, { batchNumber: 'A', expiryDate: '2027-03-01', quantity: 5, unitCost: 20 });
+  assert(rc.batches!.length === 2 && rc.batches![0].quantity === 8 && rc.batches![0].purchasePrice === 16.25, 'دمج تشغيلة بنفس الرقم والتاريخ بمتوسط مرجّح (3×10 + 5×20) ÷ 8 = 16.25');
+  const rc2 = receiveBatch(two, { batchNumber: 'C', expiryDate: '2029-01-01', quantity: 4, unitCost: 9 });
+  assert(rc2.batches!.length === 3 && rc2.stockQuantity === 12, 'تشغيلة جديدة تُضاف');
+  assert(!removeFromBatch(two, 'b1', 99).ok && removeFromBatch(two, 'b1', 2).ok, 'منع إنقاص أكثر من المتاح');
+  const sb = setBatchQuantity(two, 'b2', 3);
+  assert(!!sb && sb.delta === -2 && sb.medicine.stockQuantity === 6, 'تسوية الجرد تحسب الفرق (-2)');
+  const net = applySaleToMedicines([two], [{ medicineId: 'p1', medicineName: 'x', quantity: 4, unitPrice: 30, subtotal: 120 }], { invoiceNumber: 'INV-1', actor: 'اختبار', today: TODAY });
+  assert(net.failures.length === 0 && net.medicines[0].stockQuantity === 4 && net.movements.length === 1 && net.movements[0].packsDelta === -4 && net.movements[0].reference === 'INV-1', 'تطبيق الفاتورة يخصم ويولّد حركة مخزون');
+
+  results.push('\n[I5] البحث والبدائل:');
+  assert(normalizeSearch('أَموكسيسيلين') === normalizeSearch('اموكسيسيلين'), 'البحث يتجاهل التشكيل والهمزة');
+  assert(normalizeSearch('حبوب منع الحمل') === normalizeSearch('حبوب منع الحمل') && normalizeSearch('مرهم ة') === normalizeSearch('مرهم ه'), 'توحيد التاء المربوطة');
+  assert(normalizeSearch('١٢٣') === '123', 'تحويل الأرقام العربية');
+  assert(matchesQuery(two, 'اوجمنتين شرق') && !matchesQuery(two, 'بنادول'), 'البحث بكلمات متعددة في أكثر من حقل');
+  const alts = alternativesFor(med0({ id: 'x', genericName: 'Paracetamol' }), [
+    med0({ id: 'x', genericName: 'Paracetamol' }),
+    withBatches({ id: 'y', tradeName: 'أدول', genericName: 'paracetamol', sellPrice: 8 }, [{ batchNumber: '1', expiryDate: '2028-01-01', quantity: 5, purchasePrice: 4 }]),
+    withBatches({ id: 'z', tradeName: 'بنادول', genericName: 'PARACETAMOL', sellPrice: 12 }, [{ batchNumber: '1', expiryDate: '2028-01-01', quantity: 5, purchasePrice: 6 }]),
+    withBatches({ id: 'w', tradeName: 'فارغ', genericName: 'Paracetamol', sellPrice: 5 }, [{ batchNumber: '1', expiryDate: '2028-01-01', quantity: 0, purchasePrice: 3 }]),
+  ], TODAY);
+  assert(alts.length === 2 && alts[0].id === 'y', 'البدائل: نفس المادة الفعالة، بمخزون، الأرخص أولاً');
+
+  results.push('\n[I6] الصلاحية والنواقص والقيمة:');
+  const e1 = expiringBatches([withBatches({ id: 'e1', manufacturer: 'الشرق' }, [
+    { batchNumber: 'X', expiryDate: '2026-12-01', quantity: 4, purchasePrice: 10 },
+    { batchNumber: 'Y', expiryDate: '2026-09-01', quantity: 2, purchasePrice: 10 },
+    { batchNumber: 'Z', expiryDate: '2030-01-01', quantity: 9, purchasePrice: 10 },
+  ])], 90, TODAY);
+  assert(e1.length === 2 && e1[0].batch.batchNumber === 'Y' && e1[0].daysLeft < 0, 'تشغيلات قريبة الانتهاء/المنتهية مرتبة');
+  assert(groupByManufacturer(e1)['الشرق'].length === 2 && e1[1].value === 40, 'تجميع حسب الشركة وقيمة التكلفة');
+  const salesH: SaleInvoice[] = [{ id: 's', invoiceNumber: 'INV-1', date: '2026-10-15 10:00', items: [{ medicineId: 'r1', medicineName: 'أ', quantity: 30, unitPrice: 5, subtotal: 150 }] } as any];
+  const rs = reorderSuggestions([withBatches({ id: 'r1', tradeName: 'أ', minQuantity: 5 }, [{ batchNumber: '1', expiryDate: '2028-01-01', quantity: 4, purchasePrice: 3 }])], salesH, { today: TODAY });
+  assert(rs.length === 1 && rs[0].suggestedQty === 26 && rs[0].estimatedCost === 78, 'اقتراح الطلب: معدل 1/يوم × 30 يوماً - المخزون 4 = 26');
+  const iv = inventoryValue([two]);
+  assert(iv.cost === 100 && iv.retail === 240, 'قيمة المخزون بالتكلفة (3×10+5×14=100) وبسعر البيع (8×30=240)');
+  assert(lineCostOf({ medicineId: 'p1', medicineName: '', quantity: 2, unitPrice: 1, subtotal: 2, lineCost: 7 }, two) === 7, 'الربح يعتمد تكلفة اللقطة المسجّلة وقت البيع');
+  assert(lineCostOf({ medicineId: 'p1', medicineName: '', quantity: 2, unitPrice: 1, subtotal: 2 }, two) === 25, 'الفواتير القديمة تعتمد التكلفة الحالية');
+
+  results.push('\n[I7] تخطيط البيع (الخصم، الوصفات، الخسارة):');
+  const baseItem = (q: number, price = 30): InvoiceItem => ({ medicineId: 'p1', medicineName: 'أوجمنتين', quantity: q, unitPrice: price, subtotal: q * price });
+  const okPlan = planSale({ items: [baseItem(1)], medicines: [two], discountInput: 0, taxRate: 0, paid: 30, role: 'pharmacist', today: TODAY });
+  assert(okPlan.ok && okPlan.items[0].lineCost === 10 && okPlan.items[0].allocations!.length === 1, 'بيع سليم يسجّل تكلفة وتخصيص التشغيلة');
+  const disc = planSale({ items: [baseItem(2)], medicines: [two], discountInput: 12, taxRate: 0, paid: 48, role: 'pharmacist', maxDiscountPercent: 10, today: TODAY });
+  assert(!disc.ok && disc.errors.some(e => e.includes('الحد المسموح')), 'الصيدلي لا يتجاوز الحد الأقصى للخصم (10%)');
+  const discAdmin = planSale({ items: [baseItem(2)], medicines: [two], discountInput: 12, taxRate: 0, paid: 48, role: 'admin', maxDiscountPercent: 10, today: TODAY });
+  assert(discAdmin.ok, 'المدير بلا حد للخصم');
+  const loss = planSale({ items: [baseItem(1, 5)], medicines: [two], discountInput: 0, taxRate: 0, paid: 5, role: 'pharmacist', today: TODAY });
+  assert(!loss.ok && loss.errors.some(e => e.includes('بخسارة')), 'منع الصيدلي من البيع بأقل من التكلفة');
+  const lossAdmin = planSale({ items: [baseItem(1, 5)], medicines: [two], discountInput: 0, taxRate: 0, paid: 5, role: 'admin', today: TODAY });
+  assert(lossAdmin.ok && lossAdmin.warnings.length === 1, 'المدير يُحذَّر فقط عند البيع بخسارة');
+  const rxMed = withBatches({ requiresPrescription: true }, [{ batchNumber: 'R', expiryDate: '2028-01-01', quantity: 5, purchasePrice: 10 }]);
+  const noRx = planSale({ items: [baseItem(1)], medicines: [rxMed], discountInput: 0, taxRate: 0, paid: 30, role: 'pharmacist', today: TODAY });
+  assert(!noRx.ok && noRx.needsPrescription && noRx.errors.some(e => e.includes('وصفة')), 'دواء بوصفة يتطلب بيانات المريض والطبيب');
+  const withRx = planSale({ items: [baseItem(1)], medicines: [rxMed], discountInput: 0, taxRate: 0, paid: 30, role: 'pharmacist', prescription: { patientName: 'أحمد', doctorName: 'د. سمير' }, today: TODAY });
+  assert(withRx.ok, 'قبول البيع عند إدخال بيانات الوصفة');
+  const ctrlMed = withBatches({ isControlled: true }, [{ batchNumber: 'C', expiryDate: '2028-01-01', quantity: 5, purchasePrice: 10 }]);
+  const noNum = planSale({ items: [baseItem(1)], medicines: [ctrlMed], discountInput: 0, taxRate: 0, paid: 30, role: 'pharmacist', prescription: { patientName: 'أحمد', doctorName: 'د. سمير' }, today: TODAY });
+  assert(!noNum.ok && noNum.errors.some(e => e.includes('رقم الوصفة')), 'الخاضع للرقابة يتطلب رقم الوصفة');
+  const twoLines = planSale({ items: [baseItem(5), baseItem(4)], medicines: [two], discountInput: 0, taxRate: 0, paid: 270, role: 'admin', today: TODAY });
+  assert(!twoLines.ok, 'سطران لنفس الصنف يتجاوزان معاً المخزون (8) فيُرفضان');
+  const minPrice = planSale({ items: [baseItem(1, 20)], medicines: [{ ...two, minSellPrice: 25 }], discountInput: 0, taxRate: 0, paid: 20, role: 'admin', today: TODAY });
+  assert(!minPrice.ok && minPrice.errors.some(e => e.includes('الحد الأدنى')), 'احترام الحد الأدنى لسعر الصنف');
 
 
   results.push('\n[I8] إصلاحات main الحرجة: ذرّية، سائب مرتبط، مرتجع، وردية، دفتر، ربح:');

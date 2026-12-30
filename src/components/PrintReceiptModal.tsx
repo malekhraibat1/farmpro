@@ -47,12 +47,12 @@ export const PrintReceiptModal: React.FC<PrintReceiptModalProps> = ({
       <style>
         @page { size: 60mm 40mm; margin: 2mm; }
         body { font-family: Arial, Tahoma, sans-serif; margin: 0; }
-        .label { width: 56mm; height: 36mm; padding: 1.5mm; box-sizing: border-box; page-break-after: always; border: 1px dashed #999; overflow: hidden; }
-        .ph { font-size: 8pt; font-weight: bold; text-align: center; border-bottom: 1px solid #000; padding-bottom: 1mm; }
-        .pt { font-size: 8pt; margin-top: 1mm; }
+        .label { position: relative; width: 56mm; height: 36mm; padding: 1.5mm; box-sizing: border-box; page-break-after: always; border: 1px dashed #999; overflow: hidden; }
+        .ph { font-size: 8.5pt; font-weight: bold; text-align: center; border-bottom: 1px solid #000; padding-bottom: 1mm; }
+        .pt { font-size: 8.5pt; margin-top: 1mm; }
         .dn { font-size: 10pt; font-weight: bold; margin-top: 1mm; }
         .dr { font-size: 9pt; margin-top: 1mm; }
-        .ft { font-size: 6.5pt; position: absolute; bottom: 2mm; }
+        .ft { font-size: 7.5pt; position: absolute; bottom: 2mm; }
         @media print { .label { border: none; } }
       </style></head><body>${labels}<script>window.onload=function(){window.print();}<\/script></body></html>`);
     w.document.close();

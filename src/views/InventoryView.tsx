@@ -23,6 +23,7 @@ import { Medicine, AppSettings, UserRole, StockMovement, Entity, SaleInvoice } f
 const ExcelImportModal = lazy(() => import('../components/ExcelImportModal').then(m => ({ default: m.ExcelImportModal })));
 import { ValidationService } from '../services/validationService';
 import { MovementsModal, StocktakeModal, SupplierReturnModal, ReorderModal } from '../components/StockToolsModals';
+import { SmartAlertsPanel } from '../components/SmartAlertsPanel';
 import { inventoryValue, matchesQuery, normalizeMedicine, supportsRetail } from '../services/inventoryService';
 import { uid } from '../services/saleService';
 
@@ -334,6 +335,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* التنبيهات الذكية ومسودة طلب الشراء */}
+      <SmartAlertsPanel
+        medicines={medicines}
+        sales={sales}
+        movements={movements}
+        currency={settings.currency}
+        pharmacyName={settings.pharmacyName}
+      />
 
       {/* أدوات المخزون */}
       <div className="flex flex-wrap items-center gap-2">

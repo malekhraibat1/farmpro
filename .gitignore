@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# npm is the package manager (see docs/ci-workflow.yml);
+# do not commit bun lockfiles.
+bun.lock
+bun.lockb

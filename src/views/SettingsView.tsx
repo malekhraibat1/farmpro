@@ -28,6 +28,7 @@ import {
 import { AppSettings, UserRole } from '../types';
 import { ThemeId, AVAILABLE_THEMES, ThemeService } from '../services/themeService';
 import { CryptoService } from '../services/cryptoService';
+import { localDateString } from '../services/saleService';
 import { AppStorage, flushStorage } from '../services/storage';
 import { SystemInfoPanel } from '../components/SystemInfoPanel';
 
@@ -127,13 +128,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       return;
     }
     try {
-      const raw = AppStorage.exportFullBackup();
+      const raw = AppStorage.exportFullBackup(undefined, true); // داخل التشفير فقط
       const enc = await CryptoService.exportEncryptedBackup(raw, password);
       const blob = new Blob([enc], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `نسخة_مشفرة_فارما_برو_${new Date().toISOString().split('T')[0]}.json`;
+      link.download = `نسخة_مشفرة_فارما_برو_${localDateString()}.json`;
       link.click();
       URL.revokeObjectURL(url);
       AppStorage.markBackupDone();

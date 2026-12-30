@@ -9,7 +9,7 @@ import {
   normalizeSearch,
   reorderSuggestions,
 } from '../services/inventoryService';
-import { round2 } from '../services/saleService';
+import { localDateString, round2 } from '../services/saleService';
 
 const Shell: React.FC<{ title: string; subtitle?: string; icon: React.ReactNode; onClose: () => void; wide?: boolean; children: React.ReactNode; footer?: React.ReactNode }> = ({
   title,
@@ -45,6 +45,7 @@ const MOVE_LABELS: Record<MovementType, { label: string; cls: string }> = {
   purchase: { label: 'شراء', cls: 'bg-emerald-100 text-emerald-900' },
   bonus: { label: 'بونص', cls: 'bg-emerald-100 text-emerald-900' },
   supplier_return: { label: 'مرتجع لشركة', cls: 'bg-amber-100 text-amber-900' },
+  customer_return: { label: 'مرتجع زبون', cls: 'bg-teal-100 text-teal-900' },
   adjustment: { label: 'تعديل يدوي', cls: 'bg-sky-100 text-sky-900' },
   stocktake: { label: 'تسوية جرد', cls: 'bg-indigo-100 text-indigo-900' },
   write_off: { label: 'إتلاف', cls: 'bg-slate-200 text-slate-900' },
@@ -70,7 +71,11 @@ export const MovementsModal: React.FC<{ medicine: Medicine; movements: StockMove
               {b.batchNumber || '-'} · {b.expiryDate} · {b.quantity} عبوة
             </span>
           ))}
-          {(med.looseUnits || 0) > 0 && <span className="px-2.5 py-1 rounded-xl bg-indigo-50 border border-indigo-300 font-bold">سائب: {med.looseUnits} {med.subUnitName || 'وحدة'}</span>}
+          {(med.looseBatches || []).map(l => (
+            <span key={l.batchId + l.expiryDate} className="px-2.5 py-1 rounded-xl bg-indigo-50 border border-indigo-300 font-bold">
+              سائب {l.units} {med.subUnitName || 'وحدة'} من تشغيلة {l.batchNumber || '-'} · ينتهي {l.expiryDate}
+            </span>
+          ))}
         </div>
       </div>
       {list.length === 0 ? (
@@ -120,7 +125,7 @@ export const MovementsModal: React.FC<{ medicine: Medicine; movements: StockMove
 /* ------------------------------------------------------------------ */
 export const StocktakeModal: React.FC<{
   medicines: Medicine[];
-  onApply: (counts: { medicineId: string; batchId: string; counted: number }[]) => number;
+  onApply: (counts: { medicineId: string; batchId: string; counted: number; loose?: boolean }[]) => number;
   onClose: () => void;
 }> = ({ medicines, onApply, onClose }) => {
   const [query, setQuery] = useState('');
@@ -142,8 +147,20 @@ export const StocktakeModal: React.FC<{
     }
   };
 
-  const rows = listedMeds.flatMap(m => (m.batches || []).map(b => ({ m, b })));
-  const changed = rows.filter(r => counts[r.b.id] !== undefined && counts[r.b.id] !== '' && parseInt(counts[r.b.id], 10) !== r.b.quantity);
+  type Row = { m: Medicine; batchId: string; batchNumber: string; expiryDate: string; systemQty: number; loose: boolean; key: string };
+  const rows: Row[] = listedMeds.flatMap(m => [
+    ...(m.batches || []).map(b => ({ m, batchId: b.id, batchNumber: b.batchNumber, expiryDate: b.expiryDate, systemQty: b.quantity, loose: false, key: `${m.id}|${b.id}|pack` })),
+    ...(m.looseBatches || []).map(l => ({ m, batchId: l.batchId, batchNumber: l.batchNumber, expiryDate: l.expiryDate, systemQty: l.units, loose: true, key: `${m.id}|${l.batchId}|loose` })),
+  ]);
+  const parseCount = (raw: string): number => (raw.trim() === '' ? NaN : Number(raw));
+  const invalidRows = rows.filter(r => {
+    const raw = counts[r.key];
+    if (raw === undefined || raw === '') return false;
+    const n = parseCount(raw);
+    return !Number.isInteger(n) || n < 0;
+  });
+  const changed = rows.filter(r => counts[r.key] !== undefined && counts[r.key] !== '' && parseCount(counts[r.key]) !== r.systemQty);
+  const truncated = norm.length > 200;
 
   return (
     <Shell
@@ -160,14 +177,17 @@ export const StocktakeModal: React.FC<{
           </div>
         ) : (
           <div className="flex items-center justify-between gap-2">
-            <span className="font-bold text-slate-800">{changed.length} تشغيلة فيها فرق عن النظام</span>
+            <span className="font-bold text-slate-800">
+              {changed.length} سطر فيه فرق عن النظام
+              {invalidRows.length > 0 && <span className="text-rose-800"> · {invalidRows.length} كمية غير صالحة (سالبة/كسرية) صحّحها أولاً</span>}
+            </span>
             <div className="flex gap-2">
               <button onClick={onClose} className="px-4 py-2 rounded-xl text-slate-800 font-bold hover:bg-slate-100">إلغاء</button>
               <button
-                disabled={changed.length === 0}
+                disabled={changed.length === 0 || invalidRows.length > 0}
                 onClick={() => {
-                  if (!confirm(`سيتم تعديل ${changed.length} تشغيلة لتطابق الكميات المعدودة. هل تريد المتابعة؟`)) return;
-                  const n = onApply(changed.map(r => ({ medicineId: r.m.id, batchId: r.b.id, counted: parseInt(counts[r.b.id], 10) || 0 })));
+                  if (!confirm(`سيتم تعديل ${changed.length} سطر (عبوات وسائب) لتطابق الكميات المعدودة. هل تريد المتابعة؟`)) return;
+                  const n = onApply(changed.map(r => ({ medicineId: r.m.id, batchId: r.batchId, counted: parseCount(counts[r.key]), loose: r.loose })));
                   setDone(n);
                 }}
                 className="px-5 py-2 rounded-xl bg-indigo-700 hover:bg-indigo-800 disabled:bg-slate-300 disabled:text-slate-600 text-white font-black"
@@ -202,6 +222,11 @@ export const StocktakeModal: React.FC<{
           إضافة الكل
         </button>
       </div>
+      {truncated && (
+        <div role="alert" className="mb-3 p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 font-bold">
+          تنبيه: لديك {norm.length} صنفاً وزر «إضافة الكل» يضيف أول 200 فقط. الأصناف بعد 200 لن تُجرَد بهذه الطريقة: أضفها بالبحث/الباركود أو جرّد على دفعات.
+        </div>
+      )}
       {rows.length === 0 ? (
         <div className="p-8 text-center font-bold text-slate-600">لم تُضف أصناف للجرد بعد.</div>
       ) : (
@@ -217,24 +242,28 @@ export const StocktakeModal: React.FC<{
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {rows.map(({ m, b }) => {
-              const raw = counts[b.id];
-              const diff = raw === undefined || raw === '' ? null : (parseInt(raw, 10) || 0) - b.quantity;
+            {rows.map(r => {
+              const raw = counts[r.key];
+              const n = raw === undefined || raw === '' ? null : parseCount(raw);
+              const invalid = n !== null && (!Number.isInteger(n) || n < 0);
+              const diff = n === null || invalid ? null : n - r.systemQty;
               return (
-                <tr key={b.id}>
-                  <td className="p-2 font-black">{m.tradeName}</td>
-                  <td className="p-2 font-mono">{b.batchNumber || '-'}</td>
-                  <td className="p-2 font-mono">{b.expiryDate}</td>
-                  <td className="p-2 font-mono font-black">{b.quantity}</td>
+                <tr key={r.key} className={r.loose ? 'bg-indigo-50/60' : ''}>
+                  <td className="p-2 font-black">{r.m.tradeName}{r.loose ? ` (سائب ${r.m.subUnitName || 'وحدة'})` : ''}</td>
+                  <td className="p-2 font-mono">{r.batchNumber || '-'}</td>
+                  <td className="p-2 font-mono">{r.expiryDate}</td>
+                  <td className="p-2 font-mono font-black">{r.systemQty}</td>
                   <td className="p-2">
                     <input
                       type="number"
                       min={0}
+                      step={1}
                       value={raw ?? ''}
-                      onChange={e => setCounts({ ...counts, [b.id]: e.target.value })}
-                      className="w-20 p-1.5 rounded-lg border border-slate-400 text-center font-mono font-black"
-                      aria-label={`الكمية المعدودة ${m.tradeName}`}
+                      onChange={e => setCounts({ ...counts, [r.key]: e.target.value })}
+                      className={`w-20 p-1.5 rounded-lg border text-center font-mono font-black ${invalid ? 'border-rose-600 bg-rose-50' : 'border-slate-400'}`}
+                      aria-label={`الكمية المعدودة ${r.m.tradeName}`}
                     />
+                    {invalid && <div className="text-[11px] text-rose-800 font-bold">عدد صحيح ≥ 0 فقط</div>}
                   </td>
                   <td className={`p-2 font-mono font-black ${diff === null ? '' : diff === 0 ? 'text-emerald-800' : 'text-rose-800'}`}>{diff === null ? '-' : diff > 0 ? `+${diff}` : diff}</td>
                 </tr>
@@ -256,7 +285,7 @@ export const SupplierReturnModal: React.FC<{
   nearDays: number;
   currency: string;
   onSubmit: (
-    items: { medicineId: string; batchId: string; packs: number }[],
+    items: { medicineId: string; batchId: string; packs: number; looseUnits?: number }[],
     kind: 'supplier_return' | 'write_off',
     opts: { entityId?: string; note?: string }
   ) => { ok: boolean; error?: string; value: number };
@@ -264,6 +293,7 @@ export const SupplierReturnModal: React.FC<{
 }> = ({ medicines, entities, nearDays, currency, onSubmit, onClose }) => {
   const [days, setDays] = useState(nearDays);
   const [picked, setPicked] = useState<Record<string, number>>({});
+  const [pickedLoose, setPickedLoose] = useState<Record<string, number>>({});
   const [entityId, setEntityId] = useState('');
   const [note, setNote] = useState('');
   const [result, setResult] = useState<string>('');
@@ -272,11 +302,11 @@ export const SupplierReturnModal: React.FC<{
   const groups = useMemo(() => groupByManufacturer(list), [list]);
   const companies = entities.filter(e => e.type === 'company' || e.type === 'supplier');
 
-  const selected = list.filter(x => (picked[x.batch.id] || 0) > 0);
-  const totalValue = round2(selected.reduce((s, x) => s + (picked[x.batch.id] || 0) * x.batch.purchasePrice, 0));
+  const selected = list.filter(x => (picked[x.batch.id] || 0) > 0 || (pickedLoose[x.batch.id] || 0) > 0);
+  const totalValue = round2(selected.reduce((s, x) => s + (picked[x.batch.id] || 0) * x.batch.purchasePrice + (pickedLoose[x.batch.id] || 0) * (x.batch.purchasePrice / Math.max(1, x.medicine.unitsPerPack || 1)), 0));
 
   const submit = (kind: 'supplier_return' | 'write_off') => {
-    const items = selected.map(x => ({ medicineId: x.medicine.id, batchId: x.batch.id, packs: picked[x.batch.id] }));
+    const items = selected.map(x => ({ medicineId: x.medicine.id, batchId: x.batch.id, packs: picked[x.batch.id] || 0, looseUnits: pickedLoose[x.batch.id] || 0 }));
     if (!items.length) return;
     if (kind === 'supplier_return' && !entityId) {
       if (!confirm('لم تختر شركة لتسجيل المرتجع على حسابها. هل تريد المتابعة بدون تسجيل رصيد؟')) return;
@@ -285,6 +315,7 @@ export const SupplierReturnModal: React.FC<{
     if (r.ok) {
       setResult(`تم ${kind === 'supplier_return' ? 'تسجيل المرتجع' : 'تسجيل الإتلاف'} بقيمة تكلفة ${r.value.toFixed(2)} ${currency}`);
       setPicked({});
+      setPickedLoose({});
     } else {
       setResult(`تعذّر التنفيذ: ${r.error}`);
     }
@@ -356,7 +387,7 @@ export const SupplierReturnModal: React.FC<{
               <span>{mf}</span>
               <button
                 className="text-xs font-bold text-amber-900 underline"
-                onClick={() => setPicked(prev => ({ ...prev, ...Object.fromEntries(arr.map(x => [x.batch.id, x.batch.quantity])) }))}
+                onClick={() => { setPicked(prev => ({ ...prev, ...Object.fromEntries(arr.map(x => [x.batch.id, x.batch.quantity])) })); setPickedLoose(prev => ({ ...prev, ...Object.fromEntries(arr.map(x => [x.batch.id, x.looseUnits])) })); }}
               >
                 تحديد الكل
               </button>
@@ -369,10 +400,10 @@ export const SupplierReturnModal: React.FC<{
                     <td className="p-2 font-mono">{x.batch.batchNumber || '-'}</td>
                     <td className="p-2 font-mono">
                       <span className={`px-2 py-0.5 rounded-lg font-black ${x.daysLeft < 0 ? 'bg-rose-100 text-rose-900' : 'bg-amber-100 text-amber-900'}`}>
-                        {x.batch.expiryDate} ({x.daysLeft < 0 ? `منتهي منذ ${-x.daysLeft} يوم` : `بعد ${x.daysLeft} يوم`})
+                        {x.batch.expiryDate} ({x.invalidExpiry ? 'تاريخ تالف: معزول' : x.daysLeft < 0 ? `منتهي منذ ${-x.daysLeft} يوم` : `بعد ${x.daysLeft} يوم`})
                       </span>
                     </td>
-                    <td className="p-2 font-mono">{x.batch.quantity} عبوة</td>
+                    <td className="p-2 font-mono">{x.batch.quantity} عبوة{x.looseUnits > 0 ? ` + ${x.looseUnits} سائب` : ''}</td>
                     <td className="p-2">
                       <input
                         type="number"
@@ -384,6 +415,18 @@ export const SupplierReturnModal: React.FC<{
                         className="w-20 p-1.5 rounded-lg border border-slate-400 text-center font-mono font-black"
                         aria-label={`كمية الإرجاع ${x.medicine.tradeName}`}
                       />
+                      {x.looseUnits > 0 && (
+                        <input
+                          type="number"
+                          min={0}
+                          max={x.looseUnits}
+                          value={pickedLoose[x.batch.id] ?? ''}
+                          placeholder="سائب"
+                          onChange={e => setPickedLoose({ ...pickedLoose, [x.batch.id]: Math.min(x.looseUnits, Math.max(0, parseInt(e.target.value, 10) || 0)) })}
+                          className="w-20 p-1.5 rounded-lg border border-indigo-400 text-center font-mono font-black mt-1 block"
+                          aria-label={`كمية السائب للإرجاع ${x.medicine.tradeName}`}
+                        />
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -415,7 +458,7 @@ export const ReorderModal: React.FC<{ medicines: Medicine[]; sales: SaleInvoice[
   const total = round2(base.reduce((s, x) => s + qtyOf(x.medicine.id, x.suggestedQty) * x.medicine.purchasePrice, 0));
 
   const copyText = () => {
-    const lines: string[] = [`طلبية أدوية - ${new Date().toISOString().split('T')[0]}`];
+    const lines: string[] = [`طلبية أدوية - ${localDateString()}`];
     for (const [mf, arr] of Object.entries(groups)) {
       lines.push(`\n*${mf}*`);
       arr.forEach(x => {

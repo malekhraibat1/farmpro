@@ -1,4 +1,10 @@
 import {
+  clearCareData,
+  loadCareDataResult,
+  saveCareData,
+  validateCareData,
+} from './pharmacyCareService';
+import {
   Entity,
   Medicine,
   SaleInvoice,
@@ -23,12 +29,6 @@ import {
 import { CryptoService } from './cryptoService';
 import { idbGetAll, idbQueueSet, idbFlush, idbHealthy, idbSupported, requestPersistentStorage, storageEstimate } from './idbStore';
 import { normalizeMedicines } from './inventoryService';
-import {
-  clearCareData,
-  loadCareDataResult,
-  saveCareData,
-  validateCareData,
-} from './pharmacyCareService';
 import { stripSettingsSecrets, hasSettingsSecrets } from './coreService';
 
 // Re-export seed data for components that import them
@@ -626,12 +626,12 @@ export class AppStorage {
       movements: this.getMovements(active),
       shifts: this.getShifts(active),
       audit: this.getAudit(active),
-      settings: includeSecrets ? this.getSettings(active) : stripSettingsSecrets(this.getSettings(active)),
       // بيانات خدمات الصيدلية/المرضى تدخل النسخة (المشفّرة) العامة.
       // إن كانت تالفة محلياً يُضمَّن أصلها الخام للاسترداد بدل بيانات فارغة تمسحها عند الاستعادة.
       ...(loadCareDataResult(active).status === 'corrupt'
         ? { pharmacyCareRawCorrupt: (() => { try { return window.localStorage.getItem(active === 'default' ? 'pharma_care_v1' : `pharma_care_v1_inst_${active}`); } catch { return null; } })() }
         : { pharmacyCare: loadCareDataResult(active).data }),
+      settings: includeSecrets ? this.getSettings(active) : stripSettingsSecrets(this.getSettings(active)),
       exportedAt: new Date().toISOString(),
       version: '4.0',
     };
@@ -662,17 +662,8 @@ export class AppStorage {
       const audit = arr(data.audit);
       if (!entities && !medicines && !sales && !transactions && !expenses) return false;
       if (medicines && medicines.some(m => !m || typeof m.id !== 'string' || typeof m.tradeName !== 'string')) return false;
-      // بيانات الخدمات: إن وُجدت في النسخة تُتحقق كاملة قبل حفظ أي شيء؛
-      // نسخة قديمة بلا pharmacyCare تترك بيانات الخدمات الحالية كما هي (لا مسح).
-      let careData: ReturnType<typeof validateCareData>['data'];
-      if ('pharmacyCare' in data) {
-        const v = validateCareData(data.pharmacyCare);
-        if (!v.ok) return false;
-        careData = v.data;
-      }
       if (sales && sales.some(x => !x || typeof x.invoiceNumber !== 'string' || !Array.isArray(x.items))) return false;
 
-      if (careData && !saveCareData(careData, target).ok) return false;
       if (entities) this.saveEntities(entities, target);
       if (medicines) this.saveMedicines(normalizeMedicines(medicines), target);
       if (sales) this.saveSales(sales, target);
@@ -720,7 +711,6 @@ export class AppStorage {
     this.saveMovements([], target);
     this.saveShifts([], target);
     this.saveAudit([], target);
-    clearCareData(target); // مسح فعلي لبيانات المرضى/الخدمات ونسخها المحلية
     if (target === 'default') this.saveSettings(defaultSettings, 'default');
   }
 
@@ -736,6 +726,5 @@ export class AppStorage {
     this.saveMovements([], target);
     this.saveShifts([], target);
     this.saveAudit([], target);
-    clearCareData(target); // بيانات تجريبية لا تختلط بملفات مرضى حقيقية
   }
 }

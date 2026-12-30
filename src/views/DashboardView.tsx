@@ -1,4 +1,5 @@
-import { lineCostOf } from '../services/inventoryService';
+import { daysUntil, lineCostOf, normalizeMedicine } from '../services/inventoryService';
+import { localDateString } from '../services/saleService';
 import React from 'react';
 import {
   TrendingUp,
@@ -52,7 +53,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNewSale,
 }) => {
   // Calculations
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = localDateString();
   const todaySales = (sales || []).filter(s => s && typeof s.date === 'string' && s.date.startsWith(todayStr));
   const todaySalesTotal = todaySales.reduce((sum, s) => sum + (s.finalAmount || 0), 0);
 
@@ -72,9 +73,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   ninetyDaysLater.setDate(now.getDate() + 90);
 
   const nearExpiryMeds = (medicines || []).filter(m => {
-    if (!m || !m.expiryDate) return false;
-    const exp = new Date(m.expiryDate);
-    return !isNaN(exp.getTime()) && exp <= ninetyDaysLater;
+    if (!m) return false;
+    const n = normalizeMedicine(m);
+    // منتهٍ/تالف التاريخ (معزول) أو ينتهي خلال 90 يوماً، بوجود كمية أو سائب
+    return (n.batches || []).some(b => (b.quantity > 0 || (n.looseBatches || []).some(l => l.batchId === b.id && l.units > 0)) && daysUntil(b.expiryDate) <= 90);
   });
 
   // Low stock

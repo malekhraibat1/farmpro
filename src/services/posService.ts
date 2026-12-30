@@ -9,8 +9,8 @@ import {
   PrescriptionInfo,
   UserRole,
 } from '../types';
-import { computeTotals, isExpired, round2, settlePayment, SaleTotals } from './saleService';
-import { sellFromMedicine, supportsRetail } from './inventoryService';
+import { computeTotals, isExpired, isFiniteNonNegative, round2, settlePayment, SaleTotals } from './saleService';
+import { minSubUnitPriceOf, sellFromMedicine, supportsRetail } from './inventoryService';
 
 export interface PlanSaleParams {
   items: InvoiceItem[];
@@ -67,12 +67,22 @@ export function planSale(p: PlanSaleParams): SalePlan {
       errors.push(`الصنف "${med.tradeName}" لا يُباع بالوحدة الصغرى.`);
       continue;
     }
-    if (!(it.unitPrice >= 0)) {
-      errors.push(`سعر "${med.tradeName}" غير صالح.`);
+    if (!isFiniteNonNegative(it.unitPrice)) {
+      errors.push(`سعر "${med.tradeName}" غير صالح (رقم غير منتهٍ أو سالب).`);
+      continue;
+    }
+    if (!Number.isInteger(it.quantity) || it.quantity <= 0) {
+      errors.push(`كمية "${med.tradeName}" غير صالحة.`);
       continue;
     }
     if (unit === 'pack' && med.minSellPrice && it.unitPrice < med.minSellPrice) {
       errors.push(`سعر "${med.tradeName}" أقل من الحد الأدنى المسموح (${med.minSellPrice}).`);
+    }
+    if (unit === 'sub') {
+      const minSub = minSubUnitPriceOf(med);
+      if (minSub > 0 && it.unitPrice < minSub) {
+        errors.push(`سعر ${med.subUnitName || 'الوحدة الصغرى'} من "${med.tradeName}" أقل من الحد الأدنى المسموح (${minSub}).`);
+      }
     }
     const r = sellFromMedicine(med, it.quantity, unit, today);
     if (!r.ok || !r.medicine) {
@@ -93,7 +103,9 @@ export function planSale(p: PlanSaleParams): SalePlan {
   const totals = computeTotals(outItems, p.discountInput, p.taxRate);
   totalCost = round2(totalCost);
 
-  if (p.discountInput < 0) errors.push('الخصم لا يمكن أن يكون سالباً.');
+  if (!isFiniteNonNegative(p.discountInput)) errors.push('الخصم غير صالح (رقم غير منتهٍ أو سالب).');
+  if (!isFiniteNonNegative(p.taxRate) || p.taxRate > 100) errors.push('نسبة الضريبة غير صالحة (0–100).');
+  if (p.maxDiscountPercent !== undefined && !isFiniteNonNegative(p.maxDiscountPercent)) errors.push('حد الخصم المسموح غير صالح.');
   if (p.discountInput > totals.subtotal + 0.0001) errors.push('الخصم أكبر من مجموع الفاتورة.');
 
   if (!privileged && p.maxDiscountPercent !== undefined && totals.subtotal > 0) {
@@ -103,11 +115,21 @@ export function planSale(p: PlanSaleParams): SalePlan {
     }
   }
 
-  const netBeforeTax = round2(totals.subtotal - totals.discount);
-  if (totalCost > 0 && netBeforeTax < totalCost) {
-    const msg = `سعر البيع بعد الخصم (${netBeforeTax}) أقل من تكلفة الأصناف (${totalCost}): بيع بخسارة.`;
-    if (privileged) warnings.push(msg);
-    else errors.push(msg);
+  // منع الخسارة لكل سطر ووحدة على حدة (لا يكفي أن يكون المجموع رابحاً):
+  // صافي السطر بعد حصته التناسبية من الخصم وقبل الضريبة مقابل تكلفته الفعلية.
+  const discountRatio = totals.subtotal > 0 ? totals.discount / totals.subtotal : 0;
+  for (const it of outItems) {
+    const lineNet = round2(it.subtotal * (1 - discountRatio));
+    const lineCost = it.lineCost || 0;
+    if (lineCost > 0 && lineNet < lineCost - 0.001) {
+      const msg = `بيع "${it.medicineName}" بخسارة: صافي السطر بعد الخصم (${lineNet}) أقل من تكلفته (${lineCost})${it.saleUnit === 'sub' ? ' بالوحدة الصغرى' : ' بالعبوة'}.`;
+      if (privileged) warnings.push(msg);
+      else errors.push(msg);
+    }
+    if (it.unitPrice <= 0 && lineCost > 0) {
+      const msg = `سعر "${it.medicineName}" صفر بينما له تكلفة: لا بيع مجانياً بلا موافقة مدير.`;
+      if (!privileged && !errors.includes(msg)) errors.push(msg);
+    }
   }
 
   const needsPrescription = requiresPrescription(p.items, p.medicines);
@@ -123,7 +145,10 @@ export function planSale(p: PlanSaleParams): SalePlan {
   }
 
   const payment = settlePayment(totals.finalAmount, p.paid);
-  if (!(p.paid >= 0)) errors.push('المبلغ المدفوع غير صالح.');
+  if (!isFiniteNonNegative(p.paid)) errors.push('المبلغ المدفوع غير صالح (رقم غير منتهٍ أو سالب).');
+  if (p.entity && (!Number.isFinite(p.entity.currentBalance) || !isFiniteNonNegative(p.entity.creditLimit))) {
+    errors.push(`بيانات ائتمان "${p.entity.name}" غير صالحة: صحّح الرصيد/الحد الائتماني أولاً.`);
+  }
   if (payment.remainingAmount > 0) {
     if (!p.entity) {
       errors.push('يوجد مبلغ متبقٍ (دين): اختر صيدلية أو عميلاً محدداً لتسجيله على حسابه، أو ادفع المبلغ كاملاً.');

@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import { Entity, FinancialTransaction, AppSettings, TransactionType, UserRole } from '../types';
 import { PrintStatementModal } from './PrintStatementModal';
+import { returnDirectionFor } from '../services/coreService';
+import { localDateString } from '../services/saleService';
 
 interface EntityLedgerModalProps {
   isOpen: boolean;
@@ -117,11 +119,8 @@ export const EntityLedgerModal: React.FC<EntityLedgerModalProps> = ({
     if (isNaN(amountNum) || amountNum <= 0) return;
 
     let direction: 'debit' | 'credit' = 'credit';
-    if (formType === 'invoice' || formType === 'payment_out') {
-      direction = 'debit';
-    } else {
-      direction = 'credit';
-    }
+    if (formType === 'invoice' || formType === 'payment_out') direction = 'debit';
+    else if (formType === 'return') direction = returnDirectionFor(entity.type);
 
     onAddTransaction(entity.id, amountNum, formType, direction, formNote, formRef);
     setFormAmount('');
@@ -145,7 +144,7 @@ export const EntityLedgerModal: React.FC<EntityLedgerModalProps> = ({
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `كشف_حساب_${entity.name}_${new Date().toISOString().split('T')[0]}.csv`);
+    link.setAttribute('download', `كشف_حساب_${entity.name}_${localDateString()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -424,7 +423,7 @@ export const EntityLedgerModal: React.FC<EntityLedgerModalProps> = ({
                     <option value="payment_out">سند صرف نقدي (سداد للشركة)</option>
                     <option value="invoice">فاتورة بيع على الحساب</option>
                     <option value="purchase">فاتورة شراء بضاعة</option>
-                    <option value="return">مرتجع مالي</option>
+                    <option value="return">مرتجع (لشركة: مدين / من زبون: دائن)</option>
                   </select>
                 </div>
 
@@ -642,7 +641,7 @@ export const EntityLedgerModal: React.FC<EntityLedgerModalProps> = ({
                 e.preventDefault();
                 const amt = parseFloat(editAmount);
                 if (isNaN(amt) || amt <= 0) return;
-                const dir = editType === 'invoice' || editType === 'payment_out' ? 'debit' : 'credit';
+                const dir = editType === 'invoice' || editType === 'payment_out' ? 'debit' : editType === 'return' ? returnDirectionFor(entity.type) : 'credit';
                 if (onUpdateTransaction) {
                   onUpdateTransaction({
                     ...editingTx,
@@ -668,7 +667,7 @@ export const EntityLedgerModal: React.FC<EntityLedgerModalProps> = ({
                   <option value="payment_out">سند صرف نقدي (سداد للشركة)</option>
                   <option value="invoice">فاتورة بيع على الحساب</option>
                   <option value="purchase">فاتورة شراء بضاعة</option>
-                  <option value="return">مرتجع مالي</option>
+                  <option value="return">مرتجع (لشركة: مدين / من زبون: دائن)</option>
                 </select>
               </div>
 

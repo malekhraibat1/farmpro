@@ -23,6 +23,8 @@ import {
   X,
   RefreshCw,
 } from 'lucide-react';
+import { returnDirectionFor } from '../services/coreService';
+import { localDateString, localDateTimeString } from '../services/saleService';
 import {
   FinancialTransaction,
   Entity,
@@ -79,7 +81,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   const [newType, setNewType] = useState<TransactionType>('payment_in');
   const [newRef, setNewRef] = useState(`REF-${Math.floor(1000 + Math.random() * 9000)}`);
   const [newNote, setNewNote] = useState('');
-  const [newDate, setNewDate] = useState(new Date().toISOString().slice(0, 16));
+  const [newDate, setNewDate] = useState(localDateTimeString().replace(' ', 'T'));
 
   // Edit Form state
   const [editAmount, setEditAmount] = useState('');
@@ -112,7 +114,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
           const txDate = new Date(tx.date);
           const now = new Date();
           if (dateRange === 'today') {
-            const todayStr = now.toISOString().slice(0, 10);
+            const todayStr = localDateString(now);
             if (!tx.date.startsWith(todayStr)) return false;
           } else if (dateRange === 'week') {
             const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -160,12 +162,11 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
     const amountNum = parseFloat(newAmount);
     if (!newEntityId || isNaN(amountNum) || amountNum <= 0) return;
 
+    // مرتجع لشركة = مدين (ينقص علينا)، مرتجع من زبون = دائن (ينقص دينه)
+    const entity = entities.find(e => e.id === newEntityId);
     let direction: TransactionDirection = 'credit';
-    if (newType === 'invoice' || newType === 'payment_out') {
-      direction = 'debit';
-    } else {
-      direction = 'credit';
-    }
+    if (newType === 'invoice' || newType === 'payment_out') direction = 'debit';
+    else if (newType === 'return' && entity) direction = returnDirectionFor(entity.type);
 
     onAddTransaction(
       newEntityId,
@@ -201,12 +202,10 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
     const amountNum = parseFloat(editAmount);
     if (isNaN(amountNum) || amountNum <= 0) return;
 
+    const entity = entities.find(e => e.id === editingTransaction.entityId);
     let direction: TransactionDirection = 'credit';
-    if (editType === 'invoice' || editType === 'payment_out') {
-      direction = 'debit';
-    } else {
-      direction = 'credit';
-    }
+    if (editType === 'invoice' || editType === 'payment_out') direction = 'debit';
+    else if (editType === 'return' && entity) direction = returnDirectionFor(entity.type);
 
     const updatedTx: FinancialTransaction = {
       ...editingTransaction,
@@ -262,7 +261,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `financial-transactions-${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', `financial-transactions-${localDateString()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -451,7 +450,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
               <option value="payment_out">سند صرف نقدي (سداد)</option>
               <option value="invoice">فاتورة بيع آجل</option>
               <option value="purchase">فاتورة شراء بضاعة</option>
-              <option value="return">مرتجع مالي</option>
+              <option value="return">مرتجع (لشركة: مدين / من زبون: دائن)</option>
             </select>
           </div>
 
@@ -923,7 +922,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                   <option value="payment_out">سند صرف نقدي (سداد للشركة -)</option>
                   <option value="invoice">فاتورة بيع آجل (دين مستحق لنا +)</option>
                   <option value="purchase">فاتورة شراء بضاعة (مستحق للشركة -)</option>
-                  <option value="return">مرتجع مالي</option>
+                  <option value="return">مرتجع (لشركة: مدين / من زبون: دائن)</option>
                 </select>
               </div>
 

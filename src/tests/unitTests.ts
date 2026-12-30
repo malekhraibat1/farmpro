@@ -22,8 +22,22 @@ import {
   settlePayment,
   nextInvoiceNumber,
   isExpired as isMedExpired,
+  isValidDateString,
+  localDateString,
   uid,
 } from '../services/saleService';
+import {
+  applyPurchaseToMedicines,
+  entityDeletionBlocker,
+  profitReport,
+  recalculateLedger,
+  returnDirectionFor,
+  settleCustomerReturn,
+  shiftCashBreakdown,
+  stripSettingsSecrets,
+  validatePurchase,
+  validateShiftCash,
+} from '../services/coreService';
 import { lockSecondsRemaining, recordFailure, resetThrottle } from '../services/throttle';
 import type { Medicine, Entity, InvoiceItem, SaleInvoice } from '../types';
 import {
@@ -39,10 +53,18 @@ import {
   expiringBatches,
   groupByManufacturer,
   reorderSuggestions,
+  applyCustomerReturn,
   applySaleToMedicines,
   availableQuantity,
+  daysUntil,
   lineCostOf,
   inventoryValue,
+  minSubUnitPriceOf,
+  quarantinedLooseUnits,
+  sellableLooseUnits,
+  setLooseQuantity,
+  subUnitPriceOf,
+  validateStocktakeCounts,
 } from '../services/inventoryService';
 import { planSale } from '../services/posService';
 
@@ -420,6 +442,117 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   assert(!twoLines.ok, 'سطران لنفس الصنف يتجاوزان معاً المخزون (8) فيُرفضان');
   const minPrice = planSale({ items: [baseItem(1, 20)], medicines: [{ ...two, minSellPrice: 25 }], discountInput: 0, taxRate: 0, paid: 20, role: 'admin', today: TODAY });
   assert(!minPrice.ok && minPrice.errors.some(e => e.includes('الحد الأدنى')), 'احترام الحد الأدنى لسعر الصنف');
+
+
+  results.push('\n[I8] إصلاحات main الحرجة: ذرّية، سائب مرتبط، مرتجع، وردية، دفتر، ربح:');
+  // بيع ذرّي: سطر فاشل = لا خصم إطلاقاً
+  const atomicFail = applySaleToMedicines([two], [
+    { medicineId: 'p1', medicineName: 'أ', quantity: 2, unitPrice: 30, subtotal: 60 },
+    { medicineId: 'missing', medicineName: 'مفقود', quantity: 1, unitPrice: 10, subtotal: 10 },
+  ], { invoiceNumber: 'INV-X', actor: 'اختبار', today: TODAY });
+  assert(atomicFail.failures.length === 1 && atomicFail.medicines[0].stockQuantity === 8 && atomicFail.movements.length === 0, 'بيع ذرّي: فشل سطر يوقف الخصم كله');
+  // تاريخ حقيقي وعزل التالف
+  assert(!isValidDateString('2027-99-99') && !isValidDateString('2027-02-30') && isValidDateString('2028-02-29'), 'رفض تواريخ انتهاء غير حقيقية');
+  assert(isMedExpired('2027-99-99', TODAY) && daysUntil('2027-99-99', TODAY) === -9999, 'التاريخ التالف معزول كالمنتهي لا يُصرف كصالح');
+  assert(!MedicineSchema.safeParse({ barcode: '1', tradeName: 'دواء', stockQuantity: 1, purchasePrice: 1, sellPrice: 2, expiryDate: '2027-99-99' }).success, 'مخطط الدواء يرفض انتهاء 2027-99-99');
+  assert(!MedicineSchema.safeParse({ barcode: '1', tradeName: 'دواء', stockQuantity: 1, purchasePrice: NaN, sellPrice: Infinity, expiryDate: '2028-01-01' }).success, 'مخطط الدواء يرفض NaN/Infinity');
+  // سائب مرتبط بتشغيلته: منتهٍ معزول، صالح يُباع بتكلفته
+  const looseMed = normalizeMedicine({ ...strip, looseUnits: 0, looseBatches: [
+    { batchId: 'b1', batchNumber: 'S1', expiryDate: '2026-01-01', units: 2, unitCost: 15 },
+  ] } as Medicine);
+  assert(sellableLooseUnits(looseMed, TODAY) === 0 && quarantinedLooseUnits(looseMed, TODAY) === 2, 'سائب منتهٍ معزول عن البيع');
+  assert(availableQuantity(looseMed, 'sub', TODAY) === 6, 'المتاح بالوحدات يستبعد السائب المنتهي (عبوتان×3)');
+  const legacyLoose = normalizeMedicine({ ...strip, looseUnits: 2, looseBatches: undefined } as Medicine);
+  assert(legacyLoose.looseBatches!.length === 1 && legacyLoose.looseBatches![0].batchId === 'b1' && legacyLoose.looseUnits === 2, 'ترحيل سائب قديم لتشغيلته الأصلية');
+  const opened = sellFromMedicine(strip, 2, 'sub', TODAY);
+  assert(opened.medicine!.looseBatches![0].batchId === 'b1' && opened.medicine!.looseBatches![0].expiryDate === '2028-01-01', 'بقية العبوة المفتوحة سائب على تشغيلتها بانتهائها');
+  // سعر وحدة صغرى لا يصفر بالتقريب + حد أدنى للشريط + خسارة سطر
+  assert(subUnitPriceOf({ sellPrice: 0.1, unitsPerPack: 30 }) === 0.01, 'سعر الوحدة الصغرى لا يصير صفراً بالتقريب');
+  assert(minSubUnitPriceOf({ minSellPrice: 10, unitsPerPack: 3 }) === 3.34, 'حد أدنى للشريط مشتق من حد العبوة');
+  const subLoss = planSale({ items: [{ medicineId: 'p1', medicineName: 'أ', quantity: 1, unitPrice: 4, subtotal: 4, saleUnit: 'sub' }], medicines: [strip], discountInput: 0, taxRate: 0, paid: 4, role: 'pharmacist', today: TODAY });
+  assert(!subLoss.ok && subLoss.errors.some(e => e.includes('بخسارة')), 'منع بيع شريط بخسارة ولو ربحت فواتير أخرى');
+  const nanSale = planSale({ items: [baseItem(1)], medicines: [two], discountInput: NaN, taxRate: Infinity, paid: -1, role: 'admin', today: TODAY });
+  assert(!nanSale.ok, 'رفض خصم NaN وضريبة Infinity ومدفوع سالب');
+  // مرتجع زبون: عكس تشغيلة أصلية + منع مكرر/زائد + تسوية نقد/دين
+  const soldInvoice: SaleInvoice = {
+    id: 'inv1', invoiceNumber: 'INV-100', date: '2026-10-22 10:00', items: [
+      { medicineId: 'p1', medicineName: 'أوجمنتين', quantity: 4, unitPrice: 30, subtotal: 120, saleUnit: 'pack', lineCost: 44,
+        allocations: [
+          { batchId: 'b1', batchNumber: 'A', expiryDate: '2027-03-01', packs: 3, units: 0, unitCost: 10 },
+          { batchId: 'b2', batchNumber: 'B', expiryDate: '2028-03-01', packs: 1, units: 0, unitCost: 14 },
+        ] },
+    ],
+    totalAmount: 120, discount: 0, tax: 0, finalAmount: 120, paidAmount: 70, cashAmount: 70, remainingAmount: 50,
+    paymentMethod: 'cash', paymentStatus: 'partial', cashierName: 'اختبار', entityId: 'c1', status: 'completed',
+  } as SaleInvoice;
+  const afterSale = applySaleToMedicines([two], soldInvoice.items, { invoiceNumber: 'INV-100', actor: 'اختبار', today: TODAY });
+  const ret1 = applyCustomerReturn(afterSale.medicines, soldInvoice, [{ medicineId: 'p1', saleUnit: 'pack', quantity: 2 }], { actor: 'مدير', today: TODAY });
+  assert(ret1.ok && ret1.medicines[0].batches![0].quantity === 2 && ret1.totalAmount === 60 && ret1.totalCost === 20, 'مرتجع يعيد العبوات لتشغيلتها الأصلية A بتكلفتها');
+  const settle1 = settleCustomerReturn(soldInvoice, ret1.totalAmount);
+  assert(settle1.debtReduction === 50 && settle1.cashRefund === 10 && settle1.otherRefund === 0, 'تسوية مرتجع: دين أولاً ثم نقد من الدرج');
+  const retDup = applyCustomerReturn(ret1.medicines, ret1.invoice, [{ medicineId: 'p1', saleUnit: 'pack', quantity: 3 }], { actor: 'مدير', today: TODAY });
+  assert(!retDup.ok && retDup.medicines[0].stockQuantity === ret1.medicines[0].stockQuantity, 'منع مرتجع أكثر من المتبقي القابل للإرجاع');
+  // وردية: معادلة كاملة + رفض سالب
+  assert(validateShiftCash(-1, 'افتتاح') !== null && validateShiftCash(NaN, 'معدود') !== null && validateShiftCash(0, 'افتتاح') === null, 'رفض رصيد افتتاح/معدود سالب أو NaN');
+  const shift: any = { id: 'sh1', cashierName: 'أ', openedAt: '2026-10-22T08:00:00', openingCash: 100 };
+  const bd = shiftCashBreakdown(shift, {
+    sales: [
+      { ...soldInvoice, shiftId: 'sh1', paidAmount: 80, cashAmount: 50, returns: [{ id: 'r', date: '2026-10-22', items: [], totalAmount: 10, cashRefund: 10, debtReduction: 0, otherRefund: 0, actor: 'م', shiftId: 'sh1' }] },
+      { ...soldInvoice, id: 'inv2', invoiceNumber: 'INV-101', shiftId: undefined, paidAmount: 30, cashAmount: 30, returns: [] },
+    ] as SaleInvoice[],
+    expenses: [{ id: 'e1', title: 'نثريات', category: 'other', amount: 15, date: '2026-10-22', recordedBy: 'م', paymentMethod: 'cash', shiftId: 'sh1' },
+               { id: 'e2', title: 'بنك', category: 'other', amount: 99, date: '2026-10-22', recordedBy: 'م', paymentMethod: 'bank', shiftId: 'sh1' }],
+    transactions: [
+      { id: 't1', entityId: 'c1', entityName: 'زبون', date: '2026-10-22', amount: 40, type: 'payment_in', direction: 'credit', balanceAfter: 0, referenceNumber: 'R1', note: '', recordedBy: 'م', shiftId: 'sh1', cashEffect: 40 },
+      { id: 't2', entityId: 's1', entityName: 'شركة', date: '2026-10-22', amount: 25, type: 'payment_out', direction: 'debit', balanceAfter: 0, referenceNumber: 'R2', note: '', recordedBy: 'م', shiftId: 'sh1', cashEffect: -25 },
+    ] as any[],
+  });
+  assert(bd.expectedCash === 140 && bd.salesWithoutShift === 30, 'معادلة درج: 100+50−10−15+40−25=140 وبيع بلا وردية خارجها');
+  // دفتر: إعادة حساب بعد إدخال رجعي + منع حذف + اتجاه مرتجع
+  const ent: Entity = { id: 'c1', name: 'زبون', type: 'customer', phone: '', currentBalance: 30, creditLimit: 1000, createdAt: '2026-01-01' };
+  const ledger = recalculateLedger({ ...ent, currentBalance: 50 }, [
+    { id: 'l2', entityId: 'c1', entityName: 'زبون', date: '2026-10-02', amount: 20, type: 'payment_in', direction: 'credit', balanceAfter: 999, referenceNumber: 'B', note: '', recordedBy: 'م' },
+    { id: 'l1', entityId: 'c1', entityName: 'زبون', date: '2026-10-01', amount: 50, type: 'invoice', direction: 'debit', balanceAfter: 999, referenceNumber: 'A', note: '', recordedBy: 'م' },
+    { id: 'l0', entityId: 'c1', entityName: 'زبون', date: '2026-09-30', amount: 20, type: 'invoice', direction: 'debit', balanceAfter: 999, referenceNumber: 'Z', note: '', recordedBy: 'م' },
+  ] as any[]);
+  assert(ledger.balance === 50 && ledger.transactions.find(t => t.id === 'l0')!.balanceAfter === 20 && ledger.transactions.find(t => t.id === 'l2')!.balanceAfter === 50, 'إعادة حساب balanceAfter بعد إدخال رجعي');
+  assert(entityDeletionBlocker(ent, []) !== null && entityDeletionBlocker({ ...ent, currentBalance: 0 }, ledger.transactions) !== null, 'منع حذف حساب ذي رصيد أو حركات');
+  assert(returnDirectionFor('company') === 'debit' && returnDirectionFor('customer') === 'credit', 'اتجاه مرتجع: لشركة مدين ومن زبون دائن');
+  // شراء: تكرار/صنف مفقود/انتهاء تالف بصوت عالٍ + ذرّية
+  const purchase: any = { id: 'pur1', number: 'PUR-000001', supplierId: 's1', supplierName: 'شركة', supplierInvoiceNumber: 'S-9', date: '2026-10-22',
+    lines: [{ medicineId: 'p1', medicineName: 'أ', batchNumber: 'N1', expiryDate: '2028-01-01', quantity: 2, bonusQuantity: 1, unitCost: 10, lineTotal: 20 }],
+    subtotal: 20, discountPercent: 0, discountAmount: 0, total: 20, paidAmount: 0, remainingAmount: 20, recordedBy: 'م' };
+  const supplier: Entity = { id: 's1', name: 'شركة', type: 'company', phone: '', currentBalance: 0, creditLimit: 0, createdAt: '2026-01-01' };
+  assert(validatePurchase(purchase, { medicines: [two], entities: [supplier], existing: [purchase] }).some(e => e.includes('تكرار') || e.includes('مسجلة أصلاً')), 'منع تكرار فاتورة شراء/فاتورة مورد');
+  assert(validatePurchase({ ...purchase, lines: [{ ...purchase.lines[0], medicineId: 'nope', expiryDate: '2027-99-99' }] }, { medicines: [two], entities: [supplier], existing: [] }).length >= 2, 'شراء بصنف مفقود وانتهاء تالف يُرفض بصوت عالٍ');
+  const appliedPurchase = applyPurchaseToMedicines([two], purchase);
+  assert(appliedPurchase.ok && appliedPurchase.medicines[0].stockQuantity === 11, 'شراء يدخل الكمية والبونص ذرّياً');
+  // جرد صارم + سائب
+  assert(validateStocktakeCounts([{ medicineId: 'p1', batchId: 'b1', counted: -1 }]).length === 1, 'جرد يرفض السالب');
+  assert(validateStocktakeCounts([{ medicineId: 'p1', batchId: 'b1', counted: 1.5 }]).length === 1, 'جرد يرفض الكسري بوضوح');
+  assert(validateStocktakeCounts([{ medicineId: 'p1', batchId: 'b1', counted: NaN }]).length === 1, 'جرد يرفض NaN');
+  assert(validateStocktakeCounts([{ medicineId: 'p1', batchId: 'b1', counted: 1 }, { medicineId: 'p1', batchId: 'b1', counted: 2 }]).length === 1, 'جرد يمنع تشغيلة مكررة المعرّف');
+  const looseCount = setLooseQuantity(opened.medicine!, 'b1', 0);
+  assert(!!looseCount && looseCount.delta === -1 && looseCount.medicine.looseUnits === 0, 'جرد يشمل السائب');
+  // قيمة مخزون تستبعد المنتهي وتشمل السائب
+  const iv2 = inventoryValue([exp, opened.medicine!], TODAY);
+  assert(iv2.expiredCost === 50 && iv2.looseCost === 5, 'قيمة مخزون: منتهٍ مستبعد وسائب مشمول');
+  // ربح صافٍ يشمل إتلاف ونقص جرد وبفترة
+  const profit = profitReport({
+    sales: [{ ...soldInvoice, returns: [{ id: 'r', date: '2026-10-22', items: [{ medicineId: 'p1', medicineName: 'أ', saleUnit: 'pack', quantity: 1, amount: 30, cost: 10 }], totalAmount: 30, cashRefund: 30, debtReduction: 0, otherRefund: 0, actor: 'م' }] }],
+    expenses: [{ id: 'e', title: 'إيجار', category: 'rent', amount: 10, date: '2026-10-22', recordedBy: 'م' }],
+    medicines: [two],
+    movements: [
+      { id: 'm1', date: '2026-10-22', medicineId: 'p1', medicineName: 'أ', type: 'write_off', packsDelta: -1, recordedBy: 'م', costValue: 7 },
+      { id: 'm2', date: '2026-10-22', medicineId: 'p1', medicineName: 'أ', type: 'stocktake', packsDelta: -1, recordedBy: 'م', costValue: 3 },
+      { id: 'm3', date: '2025-01-01', medicineId: 'p1', medicineName: 'أ', type: 'write_off', packsDelta: -9, recordedBy: 'م', costValue: 99 },
+    ] as any[],
+  }, { from: '2026-10-01', to: '2026-10-31' });
+  assert(profit.revenue === 90 && profit.cogs === 34 && profit.netProfit === 36, 'ربح صافٍ بفترة: (120−30)−(44−10)−10−7−3=36');
+  // تاريخ محلي + تجريد أسرار
+  assert(/^\d{4}-\d{2}-\d{2}$/.test(localDateString(new Date('2026-10-22T22:30:00Z'))), 'تاريخ محلي Asia/Jerusalem بصيغة صحيحة');
+  const stripped = stripSettingsSecrets({ ...settings, pincode: 'x', superAdminPin: 'y', pincodeHash: 'h', superAdminPinHash: 'h2' } as any);
+  assert(!('pincode' in stripped) && !('superAdminPin' in stripped) && !('pincodeHash' in stripped), 'تصدير عادي بلا PIN أو تجزئات');
 
   results.push(`\n=== النتائج: تم بنجاح: ${passed} | فشل: ${failed} ===`);
   return { passed, failed, results };

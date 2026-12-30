@@ -39,10 +39,10 @@ export const MobileNav: React.FC<MobileNavProps> = ({
               className={`flex flex-col items-center justify-center flex-1 py-1 rounded-2xl transition-all relative ${
                 tab.highlight
                   ? isActive
-                    ? 'text-cyan-600 font-extrabold'
-                    : 'text-emerald-600 font-bold'
+                    ? 'text-cyan-700 font-bold'
+                    : 'text-emerald-700 font-bold'
                   : isActive
-                  ? 'text-cyan-700 dark:text-cyan-400 font-black'
+                  ? 'text-cyan-700 dark:text-cyan-400 font-bold'
                   : 'text-slate-700 dark:text-slate-300 font-bold hover:text-slate-900'
               }`}
             >
@@ -61,7 +61,7 @@ export const MobileNav: React.FC<MobileNavProps> = ({
                   <Icon className="w-5 h-5" />
                 </div>
               )}
-              <span className="text-[11px] mt-0.5">{tab.label}</span>
+              <span className="text-xs mt-0.5">{tab.label}</span>
             </button>
           );
         })}
@@ -69,12 +69,12 @@ export const MobileNav: React.FC<MobileNavProps> = ({
         {/* More button to toggle drawer */}
         <button
           onClick={onOpenMenu}
-          className="flex flex-col items-center justify-center flex-1 py-1 text-slate-500 hover:text-slate-800 transition-colors"
+          className="flex flex-col items-center justify-center flex-1 py-1 text-slate-700 dark:text-slate-300 hover:text-slate-900 transition-colors"
         >
           <div className="p-1">
             <Menu className="w-5 h-5" />
           </div>
-          <span className="text-[11px] mt-0.5">المزيد</span>
+          <span className="text-xs mt-0.5">المزيد</span>
         </button>
       </div>
     </nav>

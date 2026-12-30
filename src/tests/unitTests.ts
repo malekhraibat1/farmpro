@@ -1,3 +1,4 @@
+import { runPharmacyCareTests } from './pharmacyCareTests';
 /**
  * ========================================================
  * FarmPro Security & Core Services Unit Tests
@@ -67,7 +68,6 @@ import {
   validateStocktakeCounts,
 } from '../services/inventoryService';
 import { planSale } from '../services/posService';
-import { runPharmacyCareTests } from './pharmacyCareTests';
 
 export async function runAllTests(): Promise<{ passed: number; failed: number; results: string[] }> {
   let passed = 0;
@@ -336,6 +336,9 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   } as Medicine);
   const withBatches = (over: Partial<Medicine> = {}, batches: any[] = []): Medicine =>
     recomputeAggregates({ ...med0(over), batches: batches.map((b, i) => ({ id: `b${i + 1}`, receivedAt: '2026-01-01', ...b })) } as Medicine);
+
+  results.push('\n[C1] خدمات الصيدلية (مرضى/ولاء/تأمين/توصيل/قياسات/مستندات):');
+  runPharmacyCareTests(assert);
 
   results.push('\n[I8] التنبيهات الذكية ومسودة طلب الشراء:');
   const recent = { receivedAt: '2026-10-20' };
@@ -652,8 +655,6 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   const minPrice = planSale({ items: [baseItem(1, 20)], medicines: [{ ...two, minSellPrice: 25 }], discountInput: 0, taxRate: 0, paid: 20, role: 'admin', today: TODAY });
   assert(!minPrice.ok && minPrice.errors.some(e => e.includes('الحد الأدنى')), 'احترام الحد الأدنى لسعر الصنف');
 
-  results.push('\n[C1] خدمات الصيدلية (مرضى/ولاء/تأمين/توصيل/قياسات/مستندات):');
-  runPharmacyCareTests(assert);
 
   results.push('\n[I8] إصلاحات main الحرجة: ذرّية، سائب مرتبط، مرتجع، وردية، دفتر، ربح:');
   // بيع ذرّي: سطر فاشل = لا خصم إطلاقاً

@@ -17,6 +17,7 @@ import {
   Sparkles,
   History,
   PackagePlus,
+  HeartPulse,
 } from 'lucide-react';
 import { AppSettings, UserRole } from '../types';
 
@@ -27,6 +28,7 @@ export type NavTab =
   | 'pos'
   | 'inventory'
   | 'purchases'
+  | 'pharmacy_care'
   | 'expenses'
   | 'reports'
   | 'settings'
@@ -108,6 +110,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: PackagePlus,
       badge: null,
       adminOnly: true,
+    },
+    {
+      id: 'pharmacy_care' as NavTab,
+      label: 'خدمات الصيدلية والمرضى',
+      icon: HeartPulse,
+      badge: 'جديد',
+      badgeColor: 'bg-cyan-100 text-cyan-800',
     },
     {
       id: 'expenses' as NavTab,

@@ -45,6 +45,7 @@ import {
   inventoryValue,
 } from '../services/inventoryService';
 import { planSale } from '../services/posService';
+import { runPharmacyCareTests } from './pharmacyCareTests';
 
 export async function runAllTests(): Promise<{ passed: number; failed: number; results: string[] }> {
   let passed = 0;
@@ -420,6 +421,9 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   assert(!twoLines.ok, 'سطران لنفس الصنف يتجاوزان معاً المخزون (8) فيُرفضان');
   const minPrice = planSale({ items: [baseItem(1, 20)], medicines: [{ ...two, minSellPrice: 25 }], discountInput: 0, taxRate: 0, paid: 20, role: 'admin', today: TODAY });
   assert(!minPrice.ok && minPrice.errors.some(e => e.includes('الحد الأدنى')), 'احترام الحد الأدنى لسعر الصنف');
+
+  results.push('\n[C1] خدمات الصيدلية (مرضى/ولاء/تأمين/توصيل/قياسات/مستندات):');
+  runPharmacyCareTests(assert);
 
   results.push(`\n=== النتائج: تم بنجاح: ${passed} | فشل: ${failed} ===`);
   return { passed, failed, results };

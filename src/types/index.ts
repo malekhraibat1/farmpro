@@ -1,6 +1,40 @@
+/**
+ * بيانات المزامنة متعددة الأجهزة (اختيارية لتوافق البيانات القديمة):
+ * updatedAt = وقت آخر تعديل على الجهاز الذي عدّل السجل (ISO)،
+ * version = عدّاد يزيد مع كل تعديل ويُستخدم لكسر التعادل عند تساوي الوقت.
+ * تُختم تلقائياً عند الحفظ في AppStorage، ولا حاجة لتعيينها يدوياً في الواجهة.
+ */
+export interface SyncMeta {
+  updatedAt?: string;
+  version?: number;
+}
+
+/** أسماء مجموعات البيانات القابلة للمزامنة */
+export type SyncCollectionName =
+  | 'entities'
+  | 'medicines'
+  | 'sales'
+  | 'transactions'
+  | 'expenses'
+  | 'purchases'
+  | 'movements'
+  | 'shifts'
+  | 'audit';
+
+/**
+ * شاهد حذف (tombstone): يثبت أن سجلاً حُذف على جهاز ما حتى لا يعود
+ * من جهاز آخر ما زال يحتفظ بنسخته. يُحفظ محلياً ويُزامَن مع Supabase.
+ */
+export interface SyncTombstone {
+  collection: SyncCollectionName;
+  recordId: string;
+  deletedAt: string; // ISO
+  version?: number;
+}
+
 export type EntityType = 'pharmacy' | 'company' | 'customer' | 'supplier';
 
-export interface Entity {
+export interface Entity extends SyncMeta {
   id: string;
   name: string;
   type: EntityType;
@@ -34,7 +68,7 @@ export interface LooseBatch {
   unitCost: number;
 }
 
-export interface Medicine {
+export interface Medicine extends SyncMeta {
   id: string;
   barcode: string;
   tradeName: string;
@@ -138,7 +172,7 @@ export interface PrescriptionInfo {
 export type PaymentStatus = 'paid' | 'partial' | 'unpaid';
 export type PaymentMethod = 'cash' | 'credit' | 'card';
 
-export interface SaleInvoice {
+export interface SaleInvoice extends SyncMeta {
   id: string;
   invoiceNumber: string;
   date: string;
@@ -170,7 +204,7 @@ export interface SaleInvoice {
 export type TransactionType = 'invoice' | 'purchase' | 'payment_in' | 'payment_out' | 'return';
 export type TransactionDirection = 'debit' | 'credit';
 
-export interface FinancialTransaction {
+export interface FinancialTransaction extends SyncMeta {
   id: string;
   entityId: string;
   entityName: string;
@@ -191,7 +225,7 @@ export interface FinancialTransaction {
   cashEffect?: number;
 }
 
-export interface Expense {
+export interface Expense extends SyncMeta {
   id: string;
   title: string;
   category: 'rent' | 'electricity' | 'salaries' | 'supplies' | 'cleaning' | 'maintenance' | 'other';
@@ -221,7 +255,7 @@ export interface LicenseInfo {
   activatedBy: string;
 }
 
-export interface AppSettings {
+export interface AppSettings extends SyncMeta {
   pharmacyName: string;
   ownerName: string;
   phone: string;
@@ -267,7 +301,7 @@ export interface PurchaseLine {
   lineTotal: number;
 }
 
-export interface PurchaseInvoice {
+export interface PurchaseInvoice extends SyncMeta {
   id: string;
   number: string; // PUR-000001
   supplierId: string;
@@ -298,7 +332,7 @@ export type MovementType =
   | 'initial';
 
 /** سجل حركة المخزون: كل تغيير في الكمية يُسجَّل هنا للتدقيق */
-export interface StockMovement {
+export interface StockMovement extends SyncMeta {
   id: string;
   date: string; // ISO
   medicineId: string;
@@ -316,7 +350,7 @@ export interface StockMovement {
   costValue?: number;
 }
 
-export interface Shift {
+export interface Shift extends SyncMeta {
   id: string;
   cashierName: string;
   openedAt: string; // ISO
@@ -343,7 +377,7 @@ export interface ShiftCashBreakdown {
   expectedCash: number;
 }
 
-export interface AuditEntry {
+export interface AuditEntry extends SyncMeta {
   id: string;
   date: string;
   actor: string;

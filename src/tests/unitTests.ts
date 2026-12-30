@@ -45,6 +45,16 @@ import {
   inventoryValue,
 } from '../services/inventoryService';
 import { planSale } from '../services/posService';
+import {
+  mergeRecords,
+  mergeWithTombstones,
+  mergeTombstones,
+  ensureSyncMeta,
+  stampRecord,
+  sanitizeSettingsForSync,
+  mergeSettings,
+} from '../services/syncMerge';
+import type { AppSettings, SyncTombstone } from '../types';
 
 export async function runAllTests(): Promise<{ passed: number; failed: number; results: string[] }> {
   let passed = 0;
@@ -420,6 +430,66 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   assert(!twoLines.ok, 'سطران لنفس الصنف يتجاوزان معاً المخزون (8) فيُرفضان');
   const minPrice = planSale({ items: [baseItem(1, 20)], medicines: [{ ...two, minSellPrice: 25 }], discountInput: 0, taxRate: 0, paid: 20, role: 'admin', today: TODAY });
   assert(!minPrice.ok && minPrice.errors.some(e => e.includes('الحد الأدنى')), 'احترام الحد الأدنى لسعر الصنف');
+
+
+  results.push('\n[S1] مزامنة متعددة الأجهزة: دمج على مستوى السجل:');
+  type SyncRec = { id: string; name: string; updatedAt?: string; version?: number; date?: string };
+  const rec = (id: string, name: string, updatedAt: string, version = 1): SyncRec => ({ id, name, updatedAt, version });
+  // سجلان مختلفان على جهازين: كلاهما يبقى (لا «آخر كتابة تفوز» للكل)
+  const union = mergeRecords([rec('a', 'محلي', '2026-01-01T10:00:00.000Z')], [rec('b', 'بعيد', '2026-01-01T09:00:00.000Z')]);
+  assert(union.merged.length === 2 && union.stats.onlyLocal === 1 && union.stats.onlyRemote === 1, 'الدمج اتحاد: سجل كل جهاز يبقى');
+  // نفس السجل معدَّل على الجهازين: الأحدث يفوز لهذا السجل فقط
+  const conflict = mergeRecords(
+    [rec('a', 'قديم', '2026-01-01T10:00:00.000Z'), rec('b', 'محلي فقط', '2026-01-01T10:00:00.000Z')],
+    [rec('a', 'أحدث', '2026-01-01T11:00:00.000Z')]
+  );
+  assert(conflict.merged.find(r => r.id === 'a')?.name === 'أحدث' && conflict.merged.length === 2 && conflict.stats.conflicts === 1, 'الأحدث يفوز لكل سجل دون إسقاط بقية السجلات');
+  // تساوي الوقت: الإصدار الأعلى يفوز
+  const byVersion = mergeRecords([rec('a', 'إصدار 2', '2026-01-01T10:00:00.000Z', 2)], [rec('a', 'إصدار 3', '2026-01-01T10:00:00.000Z', 3)]);
+  assert(byVersion.merged[0].name === 'إصدار 3', 'عند تساوي الوقت يفوز الإصدار الأعلى');
+  // تساوي الوقت والإصدار: نتيجة حتمية متماثلة مهما كان ترتيب الطرفين
+  const tie1 = mergeRecords([rec('a', 'أ', '2026-01-01T10:00:00.000Z')], [rec('a', 'ب', '2026-01-01T10:00:00.000Z')]);
+  const tie2 = mergeRecords([rec('a', 'ب', '2026-01-01T10:00:00.000Z')], [rec('a', 'أ', '2026-01-01T10:00:00.000Z')]);
+  assert(tie1.merged[0].name === tie2.merged[0].name, 'كسر التعادل حتمي: الجهازان يصلان للنتيجة نفسها');
+  // سجل قديم بلا طابع: يُستنتج وقته من تاريخه ولا يتغلب على تعديل أحدث، ولا يُحذف إن كان وحده
+  const legacy = mergeRecords([{ id: 'a', name: 'قديم', date: '2025-06-01' }], [rec('a', 'معدَّل', '2026-01-01T10:00:00.000Z')]);
+  assert(legacy.merged[0].name === 'معدَّل', 'السجل القديم بلا updatedAt لا يتغلب على تعديل أحدث');
+  const legacyOnly = mergeRecords([{ id: 'x', name: 'وحيد قديم' }], []);
+  assert(legacyOnly.merged.length === 1 && !!legacyOnly.merged[0].updatedAt, 'السجل القديم الوحيد يبقى ويُختم عند الدمج');
+  assert(ensureSyncMeta([{ id: 'y', name: 'ن', date: '2025-01-02' }])[0].updatedAt?.startsWith('2025-01-02') === true, 'ensureSyncMeta يستنتج الطابع من تاريخ السجل');
+  assert(stampRecord(rec('a', 'ن', '2026-01-01T10:00:00.000Z', 4), '2026-01-02T10:00:00.000Z').version === 5, 'الختم يزيد الإصدار');
+
+  results.push('\n[S2] شواهد الحذف بين الأجهزة:');
+  const tomb = (recordId: string, deletedAt: string, version = 2): SyncTombstone => ({ collection: 'sales', recordId, deletedAt, version });
+  // حذف أحدث من السجل: يختفي ولا يعود من الجهاز الآخر
+  const deleted = mergeWithTombstones('sales', [rec('a', 'فاتورة', '2026-01-01T10:00:00.000Z')], [], [tomb('a', '2026-01-01T12:00:00.000Z')], []);
+  assert(deleted.visible.length === 0 && deleted.tombstones.length === 1 && deleted.stats.deleted === 1, 'شاهد الحذف الأحدث يحذف السجل ويبقى الشاهد');
+  // تعديل بعد الحذف: السجل يبقى ويُلغى الشاهد
+  const revived = mergeWithTombstones('sales', [rec('a', 'معدَّلة بعد الحذف', '2026-01-01T13:00:00.000Z', 3)], [], [], [tomb('a', '2026-01-01T12:00:00.000Z')]);
+  assert(revived.visible.length === 1 && revived.tombstones.length === 0, 'التعديل الأحدث من الحذف يُبقي السجل ويلغي الشاهد');
+  // شاهد لسجل غير موجود بعد: يبقى ليحذف النسخة إن ظهرت من جهاز كان دون إنترنت
+  const pending = mergeWithTombstones('sales', [], [], [tomb('ghost', '2026-01-01T12:00:00.000Z')], []);
+  assert(pending.visible.length === 0 && pending.tombstones.length === 1, 'شاهد الحذف يبقى حتى لو لم يصل السجل بعد');
+  // دمج الشواهد: الأحدث لكل سجل، وشواهد المجموعات الأخرى لا تُمس
+  const mergedTombs = mergeTombstones([tomb('a', '2026-01-01T10:00:00.000Z')], [tomb('a', '2026-01-01T12:00:00.000Z'), tomb('b', '2026-01-01T11:00:00.000Z')]);
+  assert(mergedTombs.length === 2 && mergedTombs.find(t => t.recordId === 'a')?.deletedAt === '2026-01-01T12:00:00.000Z', 'دمج الشواهد يحتفظ بالأحدث لكل سجل');
+  const otherCollection = mergeWithTombstones('entities', [rec('a', 'حساب', '2026-01-01T10:00:00.000Z')], [], [tomb('a', '2026-01-01T12:00:00.000Z')], []);
+  assert(otherCollection.visible.length === 1 && otherCollection.tombstones.length === 1, 'شاهد حذف مجموعة لا يحذف سجل مجموعة أخرى بنفس المعرّف');
+
+  results.push('\n[S3] إعدادات المزامنة الآمنة:');
+  const localSettings = {
+    pharmacyName: 'صيدلية محلية', ownerName: 'مالك', phone: '', address: '', currency: '₪', taxRate: 0,
+    pincodeHash: 'hash', adminPasswordHash: 'hash2', isPinRequired: true,
+    designerName: '', designerPhone: '', designerEmail: '',
+    license: { isActivated: true, licenseKey: 'KEY', planType: 'annual', startDate: '', expiryDate: '2027-01-01', pharmacyName: '', clientName: '', clientPhone: '', activatedBy: '' },
+    updatedAt: '2026-01-01T10:00:00.000Z', version: 2,
+  } as AppSettings;
+  const sanitized = sanitizeSettingsForSync(localSettings);
+  assert(!('pincodeHash' in sanitized) && !('adminPasswordHash' in sanitized) && !('license' in sanitized) && sanitized.pharmacyName === 'صيدلية محلية', 'لا تُرفع تجزئات PIN/كلمات المرور ولا الترخيص مع الإعدادات');
+  const mergedSettings = mergeSettings(localSettings, { pharmacyName: 'صيدلية أحدث', updatedAt: '2026-01-01T12:00:00.000Z', version: 3, pincodeHash: 'evil' });
+  assert(mergedSettings.pharmacyName === 'صيدلية أحدث' && mergedSettings.pincodeHash === 'hash' && mergedSettings.license.licenseKey === 'KEY', 'الإعدادات الأحدث تفوز للحقول العامة وأسرار الجهاز لا تُستبدل');
+  const keptSettings = mergeSettings(localSettings, { pharmacyName: 'أقدم', updatedAt: '2026-01-01T09:00:00.000Z', version: 9 });
+  assert(keptSettings.pharmacyName === 'صيدلية محلية', 'الإعدادات المحلية الأحدث لا تتغلب عليها نسخة أقدم');
 
   results.push(`\n=== النتائج: تم بنجاح: ${passed} | فشل: ${failed} ===`);
   return { passed, failed, results };

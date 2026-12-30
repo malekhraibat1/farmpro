@@ -7,8 +7,15 @@ import {
 import { AppStorage } from './storage';
 import {
   mergeRecords, mergeSettings, mergeTombstones, mergeWithTombstones,
-  sanitizeSettingsForSync, type MergeStats, type SyncRecord,
+  planConditionalPush, reconcileEntityBalances, reconcileMedicineStock,
+  sanitizeSettingsForSync, shouldDeleteServerRecord,
+  type MergeStats, type SyncRecord,
 } from './syncMerge';
+import {
+  SyncLock, buildShareSyncParams, configFingerprint, cursorFilter,
+  dedupePagedRows, evaluateSyncBinding, needsSwitchConfirmation,
+  projectRefFromUrl, resolveServerRole, validateSupabaseConfig,
+} from './syncGuards';
 import { InstanceService } from './instanceService';
 import { normalizeMedicines } from './inventoryService';
 
@@ -19,7 +26,12 @@ export interface SupabaseConfig {
   anonKey: string;
   isConnected: boolean;
   lastSyncedAt?: string;
+  /** ربط هذه الصيدلية بمشروعها وحسابها بعد أول مزامنة ناجحة */
+  boundProjectRef?: string;
+  boundOwnerId?: string;
 }
+
+export { buildShareSyncParams, needsSwitchConfirmation, validateSupabaseConfig };
 
 /**
  * Intelligent helper to detect and fix common URL mistakes when copying from Supabase
@@ -400,10 +412,31 @@ ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_tombstones ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pharmacy_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE licenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE entities FORCE ROW LEVEL SECURITY;
+ALTER TABLE medicines FORCE ROW LEVEL SECURITY;
+ALTER TABLE sales FORCE ROW LEVEL SECURITY;
+ALTER TABLE financial_transactions FORCE ROW LEVEL SECURITY;
+ALTER TABLE expenses FORCE ROW LEVEL SECURITY;
+ALTER TABLE pharmacy_settings FORCE ROW LEVEL SECURITY;
+ALTER TABLE purchase_invoices FORCE ROW LEVEL SECURITY;
+ALTER TABLE stock_movements FORCE ROW LEVEL SECURITY;
+ALTER TABLE shifts FORCE ROW LEVEL SECURITY;
+ALTER TABLE audit_log FORCE ROW LEVEL SECURITY;
+ALTER TABLE sync_tombstones FORCE ROW LEVEL SECURITY;
+ALTER TABLE pharmacy_members FORCE ROW LEVEL SECURITY;
+ALTER TABLE licenses FORCE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE entities, medicines, sales, financial_transactions, expenses,
   pharmacy_settings, purchase_invoices, stock_movements, shifts, audit_log,
   sync_tombstones, pharmacy_members, licenses FROM anon;
+REVOKE ALL ON TABLE entities, medicines, sales, financial_transactions, expenses,
+  pharmacy_settings, purchase_invoices, stock_movements, shifts, audit_log,
+  sync_tombstones, pharmacy_members, licenses FROM PUBLIC;
+-- تصفير منح authenticated القديمة قبل إعادة منح الحد الأدنى، حتى لا
+-- تبقى صلاحية كتابة قديمة على الحركات/التدقيق/الترخيص من مخطط سابق.
+REVOKE ALL ON TABLE entities, medicines, sales, financial_transactions, expenses,
+  pharmacy_settings, purchase_invoices, stock_movements, shifts, audit_log,
+  sync_tombstones, pharmacy_members, licenses FROM authenticated;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE entities, medicines, sales,
   financial_transactions, expenses, pharmacy_settings, purchase_invoices,
@@ -417,6 +450,24 @@ REVOKE INSERT, UPDATE, DELETE ON TABLE licenses FROM authenticated;
 GRANT SELECT ON TABLE licenses TO authenticated;
 
 -- 17. سياسات مالك-فقط: كل مستخدم يرى ويعدّل صفوفه فقط
+-- تحذير مقصود وموثق: تُسقَط كل السياسات الموجودة على جداول فارما برو
+-- هذه (بأي اسم، من أي مخطط قديم) قبل إعادة إنشاء سياسات المالك، لأن
+-- سياسة permissive قديمة واحدة تبقى OR مع الجديدة وتكشف بيانات كل
+-- الصيدليات. إن أضفت سياسات مخصصة مقصودة على هذه الجداول فأعد
+-- إنشاءها بعد هذا السكربت بوعي. لا يمس هذا جداول أخرى في المشروع.
+DO $$
+DECLARE pol RECORD;
+BEGIN
+  FOR pol IN
+    SELECT policyname, tablename FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename IN ('entities','medicines','sales','financial_transactions','expenses',
+        'pharmacy_settings','purchase_invoices','stock_movements','shifts','audit_log',
+        'sync_tombstones','pharmacy_members','licenses')
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', pol.policyname, pol.tablename);
+  END LOOP;
+END $$;
 DROP POLICY IF EXISTS "owner_all" ON entities;
 DROP POLICY IF EXISTS "owner_all" ON medicines;
 DROP POLICY IF EXISTS "owner_all" ON sales;
@@ -457,7 +508,84 @@ CREATE POLICY "licenses_select" ON licenses FOR SELECT TO authenticated
   USING (owner_id = auth.uid()
     OR EXISTS (SELECT 1 FROM pharmacy_members m WHERE m.owner_id = licenses.owner_id AND m.user_id = auth.uid()));
 
--- 18. فهارس للأداء
+-- 18. حماية الطوابع من المستقبل ومن الكتابة فوق الأحدث:
+-- طابع أبعد من 5 دقائق في المستقبل يُقصّ لوقت الخادم فلا يفوز للأبد
+-- (ساعة جهاز مضبوطة خطأً)، وتحديث بطابع أقدم من الصف الحالي يُتجاهل
+-- (يبقى الصف الأحدث) فلا يمحو عميل قديم/رفع غير مشروط تعديلاً أحدث.
+-- التحديث بنفس الطابع مسموح (تصحيحات مشتقة كرصيد/كمية بعد الدمج).
+CREATE OR REPLACE FUNCTION public.farmpro_guard_sync_stamp()
+RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF NEW.updated_at IS NOT NULL AND NEW.updated_at > now() + interval '5 minutes' THEN
+    NEW.updated_at := now();
+  END IF;
+  IF NEW.version IS NULL OR NEW.version < 1 THEN
+    NEW.version := 1;
+  END IF;
+  IF TG_OP = 'UPDATE' AND OLD.updated_at IS NOT NULL THEN
+    IF NEW.updated_at IS NULL OR NEW.updated_at < OLD.updated_at
+       OR (NEW.updated_at = OLD.updated_at AND NEW.version < COALESCE(OLD.version, 1)) THEN
+      RETURN OLD;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$fn$;
+
+CREATE OR REPLACE FUNCTION public.farmpro_guard_tombstone_stamp()
+RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF NEW.deleted_at > now() + interval '5 minutes' THEN
+    NEW.deleted_at := now();
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW.deleted_at < OLD.deleted_at THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$fn$;
+
+-- إعدادات أمنية/أسرار لا تُحفظ على الخادم حتى لو أرسلها عميل قديم
+CREATE OR REPLACE FUNCTION public.farmpro_strip_settings_secrets()
+RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  NEW.settings_json := COALESCE(NEW.settings_json, '{}'::jsonb)
+    - 'isPinRequired' - 'sessionTimeoutMinutes' - 'maxDiscountPercent'
+    - 'pincode' - 'pincodeHash' - 'pincodeSalt'
+    - 'superAdminPin' - 'superAdminPinHash' - 'superAdminPinSalt'
+    - 'adminUsername' - 'adminPasswordHash' - 'adminPasswordSalt' - 'license';
+  RETURN NEW;
+END;
+$fn$;
+
+DO $$
+DECLARE t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['entities','medicines','sales','financial_transactions','expenses',
+    'pharmacy_settings','purchase_invoices','stock_movements','shifts','audit_log'] LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS farmpro_guard_sync_stamp ON public.%I', t);
+    EXECUTE format('CREATE TRIGGER farmpro_guard_sync_stamp BEFORE INSERT OR UPDATE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.farmpro_guard_sync_stamp()', t);
+  END LOOP;
+END $$;
+DROP TRIGGER IF EXISTS farmpro_guard_tombstone_stamp ON sync_tombstones;
+CREATE TRIGGER farmpro_guard_tombstone_stamp BEFORE INSERT OR UPDATE ON sync_tombstones
+  FOR EACH ROW EXECUTE FUNCTION public.farmpro_guard_tombstone_stamp();
+DROP TRIGGER IF EXISTS farmpro_strip_settings_secrets ON pharmacy_settings;
+CREATE TRIGGER farmpro_strip_settings_secrets BEFORE INSERT OR UPDATE ON pharmacy_settings
+  FOR EACH ROW EXECUTE FUNCTION public.farmpro_strip_settings_secrets();
+
+-- عضوية admin صريحة لمالكي البيانات/التراخيص الحاليين: الدور لا
+-- يُستنتج من غياب العضوية بعد اليوم (لا عضوية = لا صلاحية خادمية).
+INSERT INTO pharmacy_members (owner_id, user_id, role)
+SELECT DISTINCT owner_id, owner_id, 'admin' FROM (
+  SELECT owner_id FROM entities
+  UNION SELECT owner_id FROM medicines
+  UNION SELECT owner_id FROM sales
+  UNION SELECT owner_id FROM licenses
+) owners
+ON CONFLICT (owner_id, user_id) DO NOTHING;
+
+-- 19. فهارس للأداء
 CREATE INDEX IF NOT EXISTS idx_sales_owner_created ON sales (owner_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sales_owner_invoice ON sales (owner_id, invoice_number);
 CREATE INDEX IF NOT EXISTS idx_medicines_owner_expiry ON medicines (owner_id, expiry_date);
@@ -579,6 +707,10 @@ export interface SyncResult {
   data?: SyncSnapshot;
   stats?: Record<string, MergeStats>;
   failures?: SyncFailure[];
+  /** الصيدلية التي تخصها هذه النتيجة (لا تُطبَّق على صيدلية أخرى) */
+  instanceId?: string;
+  /** عدم اتساق عبر المجموعات يحتاج مراجعة (مثل بيع تجاوز المخزون) */
+  inconsistencies?: number;
 }
 
 const num = (v: unknown): number => {
@@ -594,52 +726,148 @@ const rowMeta = (record: SyncRecord): { updated_at: string | null; version: numb
   version: record.version || 1,
 });
 
-/** جلب كل صفوف المالك بصفحات (PostgREST يحدّ الرد الواحد بـ 1000 صف) */
+/**
+ * جلب كل صفوف المالك بصفحات بمؤشر ثابت (ترتيب على مفتاح فريد +
+ * مرشّح أكبر من آخر صف)، لا offset/range: إدخال/حذف متزامن أثناء
+ * السحب لا ينزّح الصفحات فلا يتكرر صف ولا يُفوَّت. صف عُدّل بعد
+ * جلبه لا يظهر حتى المزامنة التالية، لكن الرفع المشروط يمنع محوه.
+ */
 async function fetchAllRows(client: SupabaseClient, table: string, ownerId: string): Promise<any[]> {
   const pageSize = 1000;
+  const keyFields = table === 'sync_tombstones' ? ['collection', 'record_id'] : ['id'];
   const rows: any[] = [];
-  for (let from = 0; ; from += pageSize) {
-    const { data, error } = await client
-      .from(table)
-      .select('*')
-      .eq('owner_id', ownerId)
-      .range(from, from + pageSize - 1);
+  let lastRow: Record<string, unknown> | null = null;
+  for (;;) {
+    let query = client.from(table).select('*').eq('owner_id', ownerId);
+    for (const field of keyFields) query = query.order(field, { ascending: true });
+    if (lastRow) query = query.or(cursorFilter(keyFields, lastRow));
+    const { data, error } = await query.limit(pageSize);
     if (error) throw new Error(error.message);
-    rows.push(...(data || []));
-    if (!data || data.length < pageSize) break;
+    const page = (data || []) as any[];
+    rows.push(...page);
+    if (page.length < pageSize) break;
+    lastRow = page[page.length - 1];
   }
-  return rows;
+  return dedupePagedRows(rows, keyFields);
+}
+
+interface PushOutcome {
+  failures: SyncFailure[];
+  /** صفوف تغيّرت على الخادم بعد الجلب: تحتاج إعادة جلب ودمج ومحاولة */
+  conflicts: number;
 }
 
 /**
- * رفع بدفعات؛ إن فشلت دفعة (مثلاً سجل واحد مخالف لقيد) تُعاد
- * سجلاً سجلاً حتى لا يوقف سجل واحد مزامنة الباقي، وتُجمع الأخطاء.
+ * رفع مشروط لكل جدول: إدراج الجديد فقط، وتحديث المختلف بشرط أن
+ * طابع/إصدار صف الخادم ما زالا كما جُلبا. لا upsert غير مشروط أبداً
+ * فلا تُكتب نسخة أقدم فوق تعديل أحدث وصل بعد الجلب. الإدراج الذي
+ * يصطدم بصف أُنشئ بعد الجلب (تعارض مفتاح) يُعدّ تعارضاً لإعادة الدمج.
+ * الجداول للإضافة فقط (حركات/تدقيق) تُدرج بـ ignoreDuplicates ولا تُحدَّث.
  */
-async function upsertChunked(
+async function pushConditional<T extends SyncRecord>(
   client: SupabaseClient,
   table: string,
-  rows: Record<string, unknown>[],
-  ignoreDuplicates = false
-): Promise<SyncFailure[]> {
+  ownerId: string,
+  fetched: T[],
+  merged: T[],
+  toRow: (record: T, ownerId: string) => Record<string, unknown>,
+  appendOnly = false
+): Promise<PushOutcome> {
   const failures: SyncFailure[] = [];
-  const onConflict =
-    table === 'sync_tombstones' ? 'owner_id,collection,record_id' : 'owner_id,id';
-  for (let i = 0; i < rows.length; i += 500) {
-    const chunk = rows.slice(i, i + 500);
-    const { error } = await client.from(table).upsert(chunk, { onConflict, ignoreDuplicates });
+  let conflicts = 0;
+  const plan = planConditionalPush(fetched, merged);
+
+  for (let i = 0; i < plan.insert.length; i += 500) {
+    const chunk = plan.insert.slice(i, i + 500).map((r) => toRow(r, ownerId));
+    const { error } = appendOnly
+      ? await client.from(table).upsert(chunk, { onConflict: 'owner_id,id', ignoreDuplicates: true })
+      : await client.from(table).insert(chunk);
     if (!error) continue;
-    if (chunk.length === 1) {
-      failures.push({ table, id: String(chunk[0].id ?? chunk[0].record_id ?? ''), message: error.message });
-      continue;
-    }
+    // عزل الفاشل: إعادة سجلاً سجلاً حتى لا يوقف سجل واحد الباقي
     for (const row of chunk) {
-      const { error: rowError } = await client.from(table).upsert([row], { onConflict, ignoreDuplicates });
-      if (rowError) {
-        failures.push({ table, id: String(row.id ?? row.record_id ?? ''), message: rowError.message });
+      const { error: rowError } = appendOnly
+        ? await client.from(table).upsert([row], { onConflict: 'owner_id,id', ignoreDuplicates: true })
+        : await client.from(table).insert([row]);
+      if (!rowError) continue;
+      if (!appendOnly && (rowError.code === '23505' || /duplicate|unique/i.test(rowError.message || ''))) {
+        conflicts++; // أُنشئ على الخادم بعد الجلب: إعادة دمج لا محو
+      } else {
+        failures.push({ table, id: String(row.id ?? ''), message: rowError.message });
       }
     }
   }
-  return failures;
+
+  if (appendOnly) {
+    // سجل إضافة فقط موجود بمحتوى مختلف: لا يُعدَّل على الخادم أبداً
+    for (const { record } of plan.update) {
+      failures.push({
+        table,
+        id: record.id,
+        message: 'سجل إضافة فقط موجود على الخادم بمحتوى مختلف؛ بقيت نسخة الخادم ولم تُعدَّل.',
+      });
+    }
+    return { failures, conflicts };
+  }
+
+  for (const { record, fetched: server } of plan.update) {
+    let query = client
+      .from(table)
+      .update(toRow(record, ownerId))
+      .eq('owner_id', ownerId)
+      .eq('id', record.id)
+      .eq('version', server.version || 1);
+    query = server.updatedAt
+      ? query.eq('updated_at', server.updatedAt)
+      : query.is('updated_at', null);
+    const { data, error } = await query.select('id');
+    if (error) {
+      failures.push({ table, id: record.id, message: error.message });
+    } else if (!data || data.length === 0) {
+      conflicts++; // تغيّر بعد الجلب: إعادة جلب ودمج بدل الكتابة فوقه
+    }
+  }
+  return { failures, conflicts };
+}
+
+/** رفع شواهد الحذف مشروطاً: لا يُستبدل شاهد أحدث وصل بعد الجلب */
+async function pushTombstonesConditional(
+  client: SupabaseClient,
+  ownerId: string,
+  fetched: SyncTombstone[],
+  merged: SyncTombstone[]
+): Promise<PushOutcome> {
+  const failures: SyncFailure[] = [];
+  let conflicts = 0;
+  const fetchedByKey = new Map(fetched.map((t) => [`${t.collection}:${t.recordId}`, t]));
+  const toRow = (t: SyncTombstone) => ({
+    owner_id: ownerId,
+    collection: t.collection,
+    record_id: t.recordId,
+    deleted_at: t.deletedAt,
+    version: t.version || 1,
+  });
+  for (const tomb of merged) {
+    const server = fetchedByKey.get(`${tomb.collection}:${tomb.recordId}`);
+    if (!server) {
+      const { error } = await client.from('sync_tombstones').insert([toRow(tomb)]);
+      if (error) {
+        if (error.code === '23505' || /duplicate|unique/i.test(error.message || '')) conflicts++;
+        else failures.push({ table: 'sync_tombstones', id: tomb.recordId, message: error.message });
+      }
+    } else if (server.deletedAt !== tomb.deletedAt || (server.version || 1) !== (tomb.version || 1)) {
+      const { data, error } = await client
+        .from('sync_tombstones')
+        .update(toRow(tomb))
+        .eq('owner_id', ownerId)
+        .eq('collection', tomb.collection)
+        .eq('record_id', tomb.recordId)
+        .eq('deleted_at', server.deletedAt)
+        .select('record_id');
+      if (error) failures.push({ table: 'sync_tombstones', id: tomb.recordId, message: error.message });
+      else if (!data || data.length === 0) conflicts++;
+    }
+  }
+  return { failures, conflicts };
 }
 
 /* ---------- تحويل السجلات إلى صفوف Supabase وبالعكس ---------- */
@@ -985,8 +1213,20 @@ function getSupabaseKey(instanceId?: string): string {
 }
 
 export class SupabaseService {
-  private static client: SupabaseClient | null = null;
-  private static clientInstanceId: string | null = null;
+  private static clients = new Map<string, { fingerprint: string; client: SupabaseClient }>();
+  /** قفل واحد: يدوية + دورية لا تعملان معاً */
+  private static syncLock = new SyncLock();
+  /** يزيد عند تبديل صيدلية/مشروع/حساب فيُلغي أي مزامنة جارية بأمان */
+  private static contextGeneration = 0;
+
+  static get isSyncing(): boolean {
+    return this.syncLock.busy;
+  }
+
+  /** يُستدعى عند تبديل الصيدلية النشطة: مزامنة جارية تتوقف قبل التلوث */
+  static notifyContextChanged(): void {
+    this.contextGeneration++;
+  }
 
   static getConfig(instanceId?: string): SupabaseConfig {
     const targetId = instanceId || safeGetStorage('pharma_active_instance_id_v1') || 'default';
@@ -1003,11 +1243,14 @@ export class SupabaseService {
     try {
       const inst = InstanceService.getInstanceById(targetId);
       if (inst?.supabaseConfig?.url && inst?.supabaseConfig?.anonKey) {
-        return {
-          url: inst.supabaseConfig.url,
-          anonKey: inst.supabaseConfig.anonKey,
-          isConnected: true,
-        };
+        const check = validateSupabaseConfig(inst.supabaseConfig.url, inst.supabaseConfig.anonKey);
+        if (check.ok) {
+          return {
+            url: inst.supabaseConfig.url,
+            anonKey: inst.supabaseConfig.anonKey,
+            isConnected: true,
+          };
+        }
       }
     } catch {}
 
@@ -1015,7 +1258,7 @@ export class SupabaseService {
     try {
       const envUrl = (import.meta as any).env?.VITE_SUPABASE_URL;
       const envKey = (import.meta as any).env?.VITE_SUPABASE_ANON_KEY;
-      if (envUrl && envKey) {
+      if (envUrl && envKey && validateSupabaseConfig(String(envUrl), String(envKey)).ok) {
         return {
           url: String(envUrl).trim(),
           anonKey: String(envKey).trim(),
@@ -1027,18 +1270,41 @@ export class SupabaseService {
     return { url: '', anonKey: '', isConnected: false };
   }
 
-  static saveConfig(config: SupabaseConfig, instanceId?: string): void {
+  /**
+   * حفظ إعداد Supabase لصيدلية محددة. يرفض service_role وأي رابط
+   * غير https لمشروع supabase.co (لا يُحفظ أصلاً). تبديل المشروع/
+   * المفتاح عن إعداد مربوط يُبقي الربط القديم فيوقف المزامنة حتى
+   * تأكيد إعادة ربط صريح (allowRebind) من الواجهة بعد تحذير.
+   * يعيد رسالة خطأ أو null عند النجاح.
+   */
+  static saveConfig(
+    config: SupabaseConfig,
+    instanceId?: string,
+    opts?: { allowRebind?: boolean }
+  ): string | null {
     const targetId = instanceId || safeGetStorage('pharma_active_instance_id_v1') || 'default';
     const key = getSupabaseKey(targetId);
     const { cleanedUrl } = cleanAndValidateSupabaseUrl(config.url);
-    const sanitized = {
+    const url = cleanedUrl || config.url.trim();
+    const anonKey = config.anonKey.trim();
+    if (url || anonKey) {
+      const check = validateSupabaseConfig(url, anonKey);
+      if (!check.ok) return check.error || 'إعداد Supabase غير صالح.';
+    }
+    const previous = this.getConfig(targetId);
+    const switched =
+      !!previous.url && !!url &&
+      configFingerprint(previous.url, previous.anonKey) !== configFingerprint(url, anonKey);
+    const sanitized: SupabaseConfig = {
       ...config,
-      url: cleanedUrl || config.url.trim(),
-      anonKey: config.anonKey.trim(),
+      url,
+      anonKey,
+      boundProjectRef: opts?.allowRebind
+        ? projectRefFromUrl(url) || undefined
+        : config.boundProjectRef ?? previous.boundProjectRef,
+      boundOwnerId: opts?.allowRebind ? undefined : config.boundOwnerId ?? previous.boundOwnerId,
     };
     safeSetStorage(key, JSON.stringify(sanitized));
-
-    // Keep instance record updated as well
     try {
       InstanceService.updateInstanceSupabase(
         targetId,
@@ -1046,29 +1312,45 @@ export class SupabaseService {
           ? { url: sanitized.url, anonKey: sanitized.anonKey }
           : undefined
       );
+      // updateInstanceSupabase قد يعيد كتابة مفتاح الإعداد: أعد حفظ الكامل بعده
+      safeSetStorage(key, JSON.stringify(sanitized));
     } catch (e) {
       console.warn('Could not sync instance supabase config:', e);
     }
-
-    this.client = null; // reset client to re-init
-    this.clientInstanceId = null;
+    this.clients.delete(targetId);
+    if (switched) this.contextGeneration++;
+    return null;
   }
 
-  static getClient(): SupabaseClient | null {
-    const active = safeGetStorage('pharma_active_instance_id_v1') || 'default';
-    if (this.client && this.clientInstanceId === active) return this.client;
+  /** فك ربط صيدلية بمشروعها/حسابها بعد تأكيد صريح من المستخدم */
+  static clearBinding(instanceId?: string): void {
+    const targetId = instanceId || safeGetStorage('pharma_active_instance_id_v1') || 'default';
+    const cfg = this.getConfig(targetId);
+    const { boundProjectRef: _p, boundOwnerId: _o, ...rest } = cfg;
+    safeSetStorage(getSupabaseKey(targetId), JSON.stringify(rest));
+    this.contextGeneration++;
+  }
+
+  static getClient(instanceId?: string): SupabaseClient | null {
+    const active = instanceId || safeGetStorage('pharma_active_instance_id_v1') || 'default';
     const cfg = this.getConfig(active);
-    if (cfg.url && cfg.anonKey) {
-      try {
-        const { cleanedUrl } = cleanAndValidateSupabaseUrl(cfg.url);
-        this.client = createClient(cleanedUrl || cfg.url.trim(), cfg.anonKey.trim());
-        return this.client;
-      } catch (e) {
-        console.error('Failed to create Supabase client:', e);
-        return null;
-      }
+    if (!cfg.url || !cfg.anonKey) return null;
+    const { cleanedUrl } = cleanAndValidateSupabaseUrl(cfg.url);
+    const url = cleanedUrl || cfg.url.trim();
+    // لا عميل أبداً بمفتاح service_role أو رابط غير صالح، حتى لو
+    // وُجد في تخزين قديم أو متغيرات بيئة.
+    if (!validateSupabaseConfig(url, cfg.anonKey).ok) return null;
+    const fingerprint = configFingerprint(url, cfg.anonKey);
+    const cached = this.clients.get(active);
+    if (cached && cached.fingerprint === fingerprint) return cached.client;
+    try {
+      const client = createClient(url, cfg.anonKey.trim());
+      this.clients.set(active, { fingerprint, client });
+      return client;
+    } catch (e) {
+      console.error('Failed to create Supabase client:', e);
+      return null;
     }
-    return null;
   }
 
   // Test connection to Supabase with comprehensive error diagnosis
@@ -1087,15 +1369,11 @@ export class SupabaseService {
         return { success: false, message: 'يرجى إدخال المفتاح العام (anon public key).' };
       }
 
-      // Sanitize URL
+      // Sanitize URL then validate strictly (https + project + anon only)
       const { cleanedUrl, isFixed, fixReason } = cleanAndValidateSupabaseUrl(urlToTest);
-
-      if (!cleanedUrl.includes('.supabase.co')) {
-        return {
-          success: false,
-          message:
-            'تنبيه: الرابط المدخل ليس رابط مشروع Supabase صحيح. يجب أن يكون بالشكل: https://[رمز-المشروع].supabase.co وليس رابط لوحة التحكم.',
-        };
+      const check = validateSupabaseConfig(cleanedUrl, keyToTest);
+      if (!check.ok) {
+        return { success: false, message: check.error || 'إعداد Supabase غير صالح.' };
       }
 
       const testClient = createClient(cleanedUrl, keyToTest);
@@ -1166,8 +1444,8 @@ export class SupabaseService {
   }
 
   /** معرّف المستخدم المسجَّل دخوله في Supabase (null إن لم يسجّل الدخول) */
-  static async getOwnerId(): Promise<string | null> {
-    const client = this.getClient();
+  static async getOwnerId(instanceId?: string): Promise<string | null> {
+    const client = this.getClient(instanceId);
     if (!client) return null;
     try {
       const { data } = await client.auth.getSession();
@@ -1177,8 +1455,8 @@ export class SupabaseService {
     }
   }
 
-  static async getSessionEmail(): Promise<string | null> {
-    const client = this.getClient();
+  static async getSessionEmail(instanceId?: string): Promise<string | null> {
+    const client = this.getClient(instanceId);
     if (!client) return null;
     try {
       const { data } = await client.auth.getSession();
@@ -1189,222 +1467,327 @@ export class SupabaseService {
   }
 
   /**
-   * مزامنة كاملة متعددة الأجهزة (دمج على مستوى السجل):
-   * 1) سحب كل المجموعات من Supabase (بصفحات، لا حد 1000 صف).
-   * 2) دمجها مع المحلي: الأحدث يفوز لكل سجل، والسجلات الموجودة على
-   *    طرف واحد تبقى، وشواهد الحذف تحذف ما حُذف على جهاز آخر.
-   * 3) حفظ النتيجة محلياً (العمل دون إنترنت لا يتأثر إن فشل الرفع).
-   * 4) رفع النتيجة المدمجة بدفعات، وحذف الصفوف المحذوفة من الخادم.
-   * تشمل: الحسابات، الأدوية، المبيعات، الحركات المالية، المصاريف،
-   * المشتريات، حركات المخزون، الورديات، سجل التدقيق، والإعدادات
-   * العامة (دون PIN/كلمات مرور/ترخيص). حركات المخزون والتدقيق
-   * للإضافة فقط على الخادم فتُرفع بـ ignoreDuplicates.
+   * مزامنة كاملة متعددة الأجهزة (دمج على مستوى السجل) بقفل واحد:
+   * اليدوية والدورية لا تعملان معاً، وطلب لنفس الصيدلية ينضم للجارية.
+   * السياق (صيدلية + مشروع + حساب) يُلتقط عند البدء ويُتحقق منه عند
+   * كل مرحلة؛ تبديل أيٍّ منها أثناء المزامنة يلغيها بأمان قبل أن
+   * تلوّث صيدلية/حساباً آخر. السجلات الواردة تحتفظ بطوابعها
+   * الأصلية، والرفع مشروط بطابع المجلب، والتعارض مع كتابة متزامنة
+   * يعيد الجلب والدمج حتى 3 محاولات. تعديلات أثناء الجلب (بيع مثلاً)
+   * تُدمج من التخزين الحالي قبل الحفظ فلا تُمحى.
+   * حدود لا يمكن تجاوزها بلا دالة خادمية ذرّية (RPC): بيعان دون
+   * إنترنت تجاوزا المخزون معاً يُكتشفان بعد الدمج ولا يُمنعان قبله،
+   * وتعارض السجل نفسه يُحسم بساعة الجهاز المعدِّل.
    */
   static async syncNow(localSnapshot?: Partial<SyncSnapshot>): Promise<SyncResult> {
-    const client = this.getClient();
-    if (!client) {
-      return { success: false, message: 'يرجى إدخال رابط ومفتاح Supabase أولاً.' };
-    }
-    const ownerId = await this.getOwnerId();
-    if (!ownerId) {
-      return { success: false, message: 'سجّل الدخول بحساب Supabase أولاً (من نافذة الربط السحابي) ثم أعد المحاولة.' };
-    }
+    const instanceId = safeGetStorage('pharma_active_instance_id_v1') || 'default';
+    const cfg = this.getConfig(instanceId);
+    const lockKey = `${instanceId}:${configFingerprint(cfg.url, cfg.anonKey)}`;
+    return this.syncLock.run(
+      lockKey,
+      () => this.syncNowLocked(instanceId, localSnapshot),
+      () => ({
+        success: false,
+        instanceId,
+        message: 'توجد مزامنة جارية لصيدلية/مشروع آخر. انتظر انتهاءها ثم أعد المحاولة.',
+      })
+    );
+  }
 
-    // لقطة واردة من الواجهة قد تحمل طابعاً قديماً لسجل عُدّل للتو
-    // (الختم يحدث عند الحفظ في التخزين)، فنحفظها أولاً ليُختم
-    // المعدَّل الآن، ثم نقرأ النسخة المختومة من التخزين للدمج.
-    if (localSnapshot) {
-      const noTrack = { trackDeletions: false };
-      if (localSnapshot.entities) AppStorage.saveEntities(localSnapshot.entities, undefined, noTrack);
-      if (localSnapshot.medicines) AppStorage.saveMedicines(localSnapshot.medicines, undefined, noTrack);
-      if (localSnapshot.sales) AppStorage.saveSales(localSnapshot.sales, undefined, noTrack);
-      if (localSnapshot.transactions) AppStorage.saveTransactions(localSnapshot.transactions, undefined, noTrack);
-      if (localSnapshot.expenses) AppStorage.saveExpenses(localSnapshot.expenses, undefined, noTrack);
-      if (localSnapshot.purchases) AppStorage.savePurchases(localSnapshot.purchases, undefined, noTrack);
-      if (localSnapshot.movements) AppStorage.saveMovements(localSnapshot.movements, undefined, noTrack);
-      if (localSnapshot.shifts) AppStorage.saveShifts(localSnapshot.shifts, undefined, noTrack);
-      if (localSnapshot.audit) AppStorage.saveAudit(localSnapshot.audit, undefined, noTrack);
-      if (localSnapshot.settings) AppStorage.saveSettings(localSnapshot.settings);
-      if (localSnapshot.tombstones) {
-        AppStorage.saveTombstones(mergeTombstones(AppStorage.getTombstones(), localSnapshot.tombstones));
-      }
+  private static async syncNowLocked(
+    instanceId: string,
+    localSnapshot?: Partial<SyncSnapshot>
+  ): Promise<SyncResult> {
+    const generation = this.contextGeneration;
+    const cfg = this.getConfig(instanceId);
+    const check = validateSupabaseConfig(cfg.url, cfg.anonKey);
+    if (!check.ok || !check.projectRef) {
+      return {
+        success: false,
+        instanceId,
+        message: check.error || 'يرجى إدخال رابط ومفتاح Supabase أولاً.',
+      };
     }
-    const local: SyncSnapshot = {
-      entities: AppStorage.getEntities(),
-      medicines: AppStorage.getMedicines(),
-      sales: AppStorage.getSales(),
-      transactions: AppStorage.getTransactions(),
-      expenses: AppStorage.getExpenses(),
-      purchases: AppStorage.getPurchases(),
-      movements: AppStorage.getMovements(),
-      shifts: AppStorage.getShifts(),
-      audit: AppStorage.getAudit(),
-      settings: AppStorage.getSettings(),
-      tombstones: AppStorage.getTombstones(),
+    const client = this.getClient(instanceId);
+    if (!client) {
+      return { success: false, instanceId, message: 'يرجى إدخال رابط ومفتاح Supabase أولاً.' };
+    }
+    const ownerId = await this.getOwnerId(instanceId);
+    if (!ownerId) {
+      return {
+        success: false,
+        instanceId,
+        message: 'سجّل الدخول بحساب Supabase أولاً (من نافذة الربط السحابي) ثم أعد المحاولة.',
+      };
+    }
+    const binding = evaluateSyncBinding(cfg, check.projectRef, ownerId);
+    if (!binding.ok) {
+      return { success: false, instanceId, message: binding.error || 'ربط المزامنة غير متطابق.' };
+    }
+    const fingerprint = configFingerprint(cfg.url, cfg.anonKey);
+    const contextIntact = async (): Promise<boolean> => {
+      if (generation !== this.contextGeneration) return false;
+      if ((safeGetStorage('pharma_active_instance_id_v1') || 'default') !== instanceId) return false;
+      const nowCfg = this.getConfig(instanceId);
+      if (configFingerprint(nowCfg.url, nowCfg.anonKey) !== fingerprint) return false;
+      return (await this.getOwnerId(instanceId)) === ownerId;
     };
+    const aborted = (): SyncResult => ({
+      success: false,
+      instanceId,
+      message:
+        'أُلغيت المزامنة بأمان لأن الصيدلية أو مشروع/حساب Supabase تبدّل أثناءها. لم تُكتب بيانات صيدلية في أخرى؛ أعد المزامنة للصيدلية الحالية.',
+    });
+
+    const readLocal = (): SyncSnapshot => ({
+      entities: AppStorage.getEntities(instanceId),
+      medicines: AppStorage.getMedicines(instanceId),
+      sales: AppStorage.getSales(instanceId),
+      transactions: AppStorage.getTransactions(instanceId),
+      expenses: AppStorage.getExpenses(instanceId),
+      purchases: AppStorage.getPurchases(instanceId),
+      movements: AppStorage.getMovements(instanceId),
+      shifts: AppStorage.getShifts(instanceId),
+      audit: AppStorage.getAudit(instanceId),
+      settings: AppStorage.getSettings(instanceId),
+      tombstones: AppStorage.getTombstones(instanceId),
+    });
+
+    // لقطة الواجهة تُدمج مع التخزين ولا تستبدله ولا تُعاد ختمها:
+    // تعديل حقيقي حُفظ وخُتم عند حدوثه، ونسخة واجهة قديمة لا تمحو
+    // الأحدث في التخزين ولا تحيي محذوفاً له شاهد.
+    if (localSnapshot) {
+      const stored = readLocal();
+      const mergedSnapshot = this.mergeSnapshots(stored, { ...stored, ...localSnapshot });
+      this.saveSnapshotLocal(mergedSnapshot.data, instanceId);
+    }
 
     try {
-      const [entRows, medRows, salesRows, txRows, expRows, purRows, movRows, shiftRows, auditRows, tombRows, settingsRows] =
-        await Promise.all([
-          fetchAllRows(client, 'entities', ownerId),
-          fetchAllRows(client, 'medicines', ownerId),
-          fetchAllRows(client, 'sales', ownerId),
-          fetchAllRows(client, 'financial_transactions', ownerId),
-          fetchAllRows(client, 'expenses', ownerId),
-          fetchAllRows(client, 'purchase_invoices', ownerId),
-          fetchAllRows(client, 'stock_movements', ownerId),
-          fetchAllRows(client, 'shifts', ownerId),
-          fetchAllRows(client, 'audit_log', ownerId),
-          fetchAllRows(client, 'sync_tombstones', ownerId),
-          fetchAllRows(client, 'pharmacy_settings', ownerId),
-        ]);
+      let lastResult: SyncResult | null = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        if (!(await contextIntact())) return aborted();
+        const local = readLocal();
+        const [entRows, medRows, salesRows, txRows, expRows, purRows, movRows, shiftRows, auditRows, tombRows, settingsRows] =
+          await Promise.all([
+            fetchAllRows(client, 'entities', ownerId),
+            fetchAllRows(client, 'medicines', ownerId),
+            fetchAllRows(client, 'sales', ownerId),
+            fetchAllRows(client, 'financial_transactions', ownerId),
+            fetchAllRows(client, 'expenses', ownerId),
+            fetchAllRows(client, 'purchase_invoices', ownerId),
+            fetchAllRows(client, 'stock_movements', ownerId),
+            fetchAllRows(client, 'shifts', ownerId),
+            fetchAllRows(client, 'audit_log', ownerId),
+            fetchAllRows(client, 'sync_tombstones', ownerId),
+            fetchAllRows(client, 'pharmacy_settings', ownerId),
+          ]);
+        if (!(await contextIntact())) return aborted();
 
-      const remoteTombstones: SyncTombstone[] = tombRows.map((r: any) => ({
-        collection: r.collection,
-        recordId: r.record_id,
-        deletedAt: r.deleted_at,
-        version: r.version ?? 1,
-      }));
+        const remote: SyncSnapshot = {
+          entities: entRows.map(rowToEntity),
+          medicines: normalizeMedicines(medRows.map(rowToMedicine)),
+          sales: salesRows.map(rowToSale),
+          transactions: txRows.map(rowToTransaction),
+          expenses: expRows.map(rowToExpense),
+          purchases: purRows.map(rowToPurchase),
+          movements: movRows.map(rowToMovement),
+          shifts: shiftRows.map(rowToShift),
+          audit: auditRows.map(rowToAudit),
+          settings: mergeSettings(local.settings, settingsRows[0]?.settings_json),
+          tombstones: tombRows.map((r: any) => ({
+            collection: r.collection,
+            recordId: r.record_id,
+            deletedAt: r.deleted_at,
+            version: r.version ?? 1,
+          })),
+        };
+        const remoteSettingsPublic = settingsRows[0]?.settings_json as
+          | Record<string, unknown>
+          | undefined;
 
-      const stats: Record<string, MergeStats> = {};
-      let tombstones = mergeTombstones(local.tombstones, remoteTombstones);
-      const mergeCollection = <T extends SyncRecord>(
-        collection: SyncCollectionName,
-        localList: T[],
-        remoteList: T[],
-        appendOnly = false
-      ): T[] => {
-        if (appendOnly) {
-          // سجلات إضافة فقط: اتحاد بلا حذف، حتى لا يمحو تقليص القائمة
-          // المحلية (حد 30 ألف حركة / 3 آلاف تدقيق) أرشيف الخادم.
-          const { merged, stats: st } = mergeRecords(localList, remoteList);
-          stats[collection] = st;
-          return merged;
+        let { data: merged, stats } = this.mergeSnapshots(local, remote);
+        // تعديلات حدثت أثناء الجلب: ادمج التخزين الحالي الآن فوق
+        // النتيجة قبل أي حفظ، فلا يمحو الحفظ بيعاً/حذفاً متزامناً.
+        const currentLocal = readLocal();
+        if (JSON.stringify(currentLocal) !== JSON.stringify(local)) {
+          const remerged = this.mergeSnapshots(merged, currentLocal);
+          merged = remerged.data;
+          stats = remerged.stats;
         }
-        const res = mergeWithTombstones(collection, localList, remoteList, tombstones, []);
-        tombstones = res.tombstones;
-        stats[collection] = res.stats;
-        return res.visible;
-      };
+        // اتساق عبر المجموعات: أرصدة من الدفتر وكمية من الحركات
+        merged = {
+          ...merged,
+          entities: reconcileEntityBalances(
+            local.entities, remote.entities, merged.entities,
+            local.transactions, remote.transactions, merged.transactions
+          ),
+        };
+        const stock = reconcileMedicineStock(
+          local.medicines, remote.medicines, merged.medicines,
+          local.movements, remote.movements, merged.movements, merged.purchases
+        );
+        merged = { ...merged, medicines: normalizeMedicines(stock.medicines) };
 
-      const merged: SyncSnapshot = {
-        entities: mergeCollection('entities', local.entities, entRows.map(rowToEntity)),
-        medicines: mergeCollection('medicines', local.medicines, normalizeMedicines(medRows.map(rowToMedicine))),
-        sales: mergeCollection('sales', local.sales, salesRows.map(rowToSale)),
-        transactions: mergeCollection('transactions', local.transactions, txRows.map(rowToTransaction)),
-        expenses: mergeCollection('expenses', local.expenses, expRows.map(rowToExpense)),
-        purchases: mergeCollection('purchases', local.purchases, purRows.map(rowToPurchase)),
-        movements: mergeCollection('movements', local.movements, movRows.map(rowToMovement), true),
-        shifts: mergeCollection('shifts', local.shifts, shiftRows.map(rowToShift)),
-        audit: mergeCollection('audit', local.audit, auditRows.map(rowToAudit), true),
-        settings: mergeSettings(local.settings, settingsRows[0]?.settings_json),
-        tombstones,
-      };
+        if (!(await contextIntact())) return aborted();
+        this.saveSnapshotLocal(merged, instanceId);
+        if (!(await contextIntact())) return { ...aborted(), data: merged, stats };
 
-      // الحفظ المحلي أولاً: إن انقطع الإنترنت أثناء الرفع تبقى النتيجة
-      // المدمجة على الجهاز وتُرفع في المزامنة التالية.
-      const noTrack = { trackDeletions: false };
-      AppStorage.saveEntities(merged.entities, undefined, noTrack);
-      AppStorage.saveMedicines(merged.medicines, undefined, noTrack);
-      AppStorage.saveSales(merged.sales, undefined, noTrack);
-      AppStorage.saveTransactions(merged.transactions, undefined, noTrack);
-      AppStorage.saveExpenses(merged.expenses, undefined, noTrack);
-      AppStorage.savePurchases(merged.purchases, undefined, noTrack);
-      AppStorage.saveMovements(merged.movements, undefined, noTrack);
-      AppStorage.saveShifts(merged.shifts, undefined, noTrack);
-      AppStorage.saveAudit(merged.audit, undefined, noTrack);
-      AppStorage.saveSettings(merged.settings);
-      AppStorage.saveTombstones(merged.tombstones);
+        const failures: SyncFailure[] = [];
+        let conflicts = 0;
+        const push = async <T extends SyncRecord>(
+          table: string,
+          fetched: T[],
+          records: T[],
+          toRow: (record: T, ownerId: string) => Record<string, unknown>,
+          appendOnly = false
+        ) => {
+          const outcome = await pushConditional(client, table, ownerId, fetched, records, toRow, appendOnly);
+          failures.push(...outcome.failures);
+          conflicts += outcome.conflicts;
+        };
+        await push('entities', remote.entities, merged.entities, entityToRow);
+        await push('medicines', remote.medicines, merged.medicines, medicineToRow);
+        await push('sales', remote.sales, merged.sales, saleToRow);
+        await push('financial_transactions', remote.transactions, merged.transactions, transactionToRow);
+        await push('expenses', remote.expenses, merged.expenses, expenseToRow);
+        await push('purchase_invoices', remote.purchases, merged.purchases, purchaseToRow);
+        await push('stock_movements', remote.movements, merged.movements, movementToRow, true);
+        await push('shifts', remote.shifts, merged.shifts, shiftToRow);
+        await push('audit_log', remote.audit, merged.audit, auditToRow, true);
 
-      const failures: SyncFailure[] = [];
-      const push = async (table: string, rows: Record<string, unknown>[], ignoreDuplicates = false) => {
-        failures.push(...(await upsertChunked(client, table, rows, ignoreDuplicates)));
-      };
-      await push('entities', merged.entities.map((e) => entityToRow(e, ownerId)));
-      await push('medicines', merged.medicines.map((m) => medicineToRow(m, ownerId)));
-      await push('sales', merged.sales.map((s) => saleToRow(s, ownerId)));
-      await push('financial_transactions', merged.transactions.map((t) => transactionToRow(t, ownerId)));
-      await push('expenses', merged.expenses.map((e) => expenseToRow(e, ownerId)));
-      await push('purchase_invoices', merged.purchases.map((p) => purchaseToRow(p, ownerId)));
-      await push('stock_movements', merged.movements.map((m) => movementToRow(m, ownerId)), true);
-      await push('shifts', merged.shifts.map((s) => shiftToRow(s, ownerId)));
-      await push('audit_log', merged.audit.map((a) => auditToRow(a, ownerId)), true);
-      await push('pharmacy_settings', [settingsToRow(merged.settings, ownerId)]);
-      await push(
-        'sync_tombstones',
-        merged.tombstones.map((t) => ({
-          owner_id: ownerId,
-          collection: t.collection,
-          record_id: t.recordId,
-          deleted_at: t.deletedAt,
-          version: t.version || 1,
-        }))
-      );
+        // الإعدادات العامة فقط، مشروطة بطابع المجلب كغيرها
+        const settingsRecord = {
+          id: 'main_config',
+          ...(sanitizeSettingsForSync(merged.settings) as Record<string, unknown>),
+          updatedAt: merged.settings.updatedAt,
+          version: merged.settings.version || 1,
+        } as unknown as SyncRecord & Record<string, unknown>;
+        const fetchedSettings = remoteSettingsPublic
+          ? [{
+              id: 'main_config',
+              ...remoteSettingsPublic,
+              updatedAt: settingsRows[0]?.updated_at || remoteSettingsPublic.updatedAt,
+              version: settingsRows[0]?.version || remoteSettingsPublic.version || 1,
+            } as unknown as SyncRecord & Record<string, unknown>]
+          : [];
+        const settingsOutcome = await pushConditional(
+          client, 'pharmacy_settings', ownerId, fetchedSettings, [settingsRecord],
+          () => settingsToRow(merged.settings, ownerId)
+        );
+        failures.push(...settingsOutcome.failures);
+        conflicts += settingsOutcome.conflicts;
 
-      // حذف الصفوف التي حذفها شاهد من جداولها، وإزالة الشواهد التي
-      // ألغاها تعديل أحدث من الحذف (حتى لا تحذف السجل لاحقاً).
-      const tableOf: Partial<Record<SyncCollectionName, string>> = {
-        entities: 'entities',
-        medicines: 'medicines',
-        sales: 'sales',
-        transactions: 'financial_transactions',
-        expenses: 'expenses',
-        purchases: 'purchase_invoices',
-        shifts: 'shifts',
-      };
-      for (const [collection, table] of Object.entries(tableOf)) {
-        const ids = merged.tombstones.filter((t) => t.collection === collection).map((t) => t.recordId);
-        for (let i = 0; i < ids.length; i += 500) {
-          const { error } = await client
-            .from(table as string)
+        const tombOutcome = await pushTombstonesConditional(
+          client, ownerId, remote.tombstones, merged.tombstones
+        );
+        failures.push(...tombOutcome.failures);
+        conflicts += tombOutcome.conflicts;
+
+        if (!(await contextIntact())) return { ...aborted(), data: merged, stats };
+
+        // حذف صفوف غطّاها شاهد، مشروطاً بأن الصف المجلب لم يُعدَّل
+        // بعده؛ وإزالة شواهد ألغاها تعديل أحدث، مشروطة بطابع المجلب.
+        const fetchedByCollection: Partial<Record<SyncCollectionName, SyncRecord[]>> = {
+          entities: remote.entities,
+          medicines: remote.medicines,
+          sales: remote.sales,
+          transactions: remote.transactions,
+          expenses: remote.expenses,
+          purchases: remote.purchases,
+          shifts: remote.shifts,
+        };
+        const tableOf: Partial<Record<SyncCollectionName, string>> = {
+          entities: 'entities',
+          medicines: 'medicines',
+          sales: 'sales',
+          transactions: 'financial_transactions',
+          expenses: 'expenses',
+          purchases: 'purchase_invoices',
+          shifts: 'shifts',
+        };
+        for (const tomb of merged.tombstones) {
+          const table = tableOf[tomb.collection];
+          if (!table) continue;
+          const fetched = (fetchedByCollection[tomb.collection] || []).find(
+            (r) => r.id === tomb.recordId
+          );
+          if (!shouldDeleteServerRecord(tomb, fetched)) continue;
+          let query = client
+            .from(table)
             .delete()
             .eq('owner_id', ownerId)
-            .in('id', ids.slice(i, i + 500));
-          if (error) failures.push({ table: table as string, message: error.message });
+            .eq('id', tomb.recordId)
+            .eq('version', fetched!.version || 1);
+          query = fetched!.updatedAt
+            ? query.eq('updated_at', fetched!.updatedAt)
+            : query.is('updated_at', null);
+          const { data, error } = await query.select('id');
+          if (error) failures.push({ table, id: tomb.recordId, message: error.message });
+          else if (!data || data.length === 0) conflicts++;
         }
-      }
-      const survivingKeys = new Set(merged.tombstones.map((t) => `${t.collection}:${t.recordId}`));
-      for (const tomb of remoteTombstones) {
-        if (survivingKeys.has(`${tomb.collection}:${tomb.recordId}`)) continue;
-        const { error } = await client
-          .from('sync_tombstones')
-          .delete()
-          .eq('owner_id', ownerId)
-          .eq('collection', tomb.collection)
-          .eq('record_id', tomb.recordId);
-        if (error) failures.push({ table: 'sync_tombstones', message: error.message });
-      }
+        const survivingKeys = new Set(merged.tombstones.map((t) => `${t.collection}:${t.recordId}`));
+        for (const tomb of remote.tombstones) {
+          if (survivingKeys.has(`${tomb.collection}:${tomb.recordId}`)) continue;
+          const { data, error } = await client
+            .from('sync_tombstones')
+            .delete()
+            .eq('owner_id', ownerId)
+            .eq('collection', tomb.collection)
+            .eq('record_id', tomb.recordId)
+            .eq('deleted_at', tomb.deletedAt)
+            .select('record_id');
+          if (error) failures.push({ table: 'sync_tombstones', message: error.message });
+          else if (!data || data.length === 0) conflicts++;
+        }
 
-      const conflicts = Object.values(stats).reduce((sum, st) => sum + st.conflicts, 0);
-      const deleted = Object.values(stats).reduce((sum, st) => sum + st.deleted, 0);
-      if (failures.length === 0) {
-        const cfg = this.getConfig();
-        cfg.isConnected = true;
-        cfg.lastSyncedAt = new Date().toISOString();
-        this.saveConfig(cfg);
+        const conflictCount = Object.values(stats).reduce((sum, st) => sum + st.conflicts, 0);
+        const deleted = Object.values(stats).reduce((sum, st) => sum + st.deleted, 0);
+        const missingTable = failures.some((f) =>
+          /relation|does not exist|schema cache|Could not find the table/i.test(f.message)
+        );
+        lastResult = {
+          success: failures.length === 0 && conflicts === 0,
+          data: merged,
+          stats,
+          failures,
+          instanceId,
+          inconsistencies: stock.inconsistencies,
+          isRlsError: failures.some((f) => /row-level security|policy/i.test(f.message)),
+          message:
+            failures.length === 0 && conflicts === 0
+              ? `اكتملت المزامنة الكاملة بين الأجهزة.${conflictCount ? ` حُسم ${conflictCount} تعارض بالأحدث لكل سجل.` : ''}${deleted ? ` طُبّق حذف ${deleted} سجل من جهاز آخر.` : ''}${stock.inconsistencies ? ` تنبيه: ${stock.inconsistencies} صنف تجاوز بيعه المخزون بعد الدمج؛ راجع حركات المخزون.` : ''}`
+              : missingTable
+                ? 'بعض جداول المزامنة غير موجودة بعد في Supabase. شغّل سكربت المخطط الآمن (الإصدار 3) من تبويب كود إنشاء الجداول ثم أعد المزامنة. بياناتك المحلية محفوظة ولم تُفقد.'
+                : conflicts > 0 && failures.length === 0
+                  ? 'تغيّرت بيانات على الخادم أثناء المزامنة فأُعيد الجلب والدمج؛ أعد المزامنة لإتمام الباقي. لم تُكتب نسخة أقدم فوق الأحدث.'
+                  : `اكتمل الدمج محلياً لكن تعذّر رفع ${failures.length} سجل/عملية (أولها: ${failures[0].table}: ${failures[0].message}). أعد المزامنة عند عودة الاتصال.`,
+        };
+        if (conflicts === 0 || attempt === 3) {
+          if (failures.length === 0 && conflicts === 0 && (await contextIntact())) {
+            const nowCfg = this.getConfig(instanceId);
+            this.saveConfig(
+              {
+                ...nowCfg,
+                isConnected: true,
+                lastSyncedAt: new Date().toISOString(),
+                boundProjectRef: check.projectRef,
+                boundOwnerId: ownerId,
+              },
+              instanceId
+            );
+          }
+          return lastResult;
+        }
+        // تعارض كتابة متزامنة: إعادة جلب ودمج ومحاولة (محدودة بـ 3)
       }
-      const missingTable = failures.some((f) =>
-        /relation|does not exist|schema cache|Could not find the table/i.test(f.message)
-      );
-      return {
-        success: failures.length === 0,
-        data: merged,
-        stats,
-        failures,
-        isRlsError: failures.some((f) => /row-level security|policy/i.test(f.message)),
-        message:
-          failures.length === 0
-            ? `اكتملت المزامنة الكاملة بين الأجهزة.${conflicts ? ` حُسم ${conflicts} تعارض بالأحدث لكل سجل.` : ''}${deleted ? ` طُبّق حذف ${deleted} سجل من جهاز آخر.` : ''}`
-            : missingTable
-              ? 'بعض جداول المزامنة غير موجودة بعد في Supabase. شغّل سكربت المخطط الآمن (الإصدار 3) من تبويب كود إنشاء الجداول ثم أعد المزامنة. بياناتك المحلية محفوظة ولم تُفقد.'
-              : `اكتمل الدمج محلياً لكن تعذّر رفع ${failures.length} سجل/عملية (أولها: ${failures[0].table}: ${failures[0].message}). أعد المزامنة عند عودة الاتصال.`,
-      };
+      return lastResult || { success: false, instanceId, message: 'تعذّرت المزامنة.' };
     } catch (e: any) {
       const errorMsg = e?.message || 'حدث خطأ أثناء المزامنة.';
       const isRls = /row-level security|policy/i.test(errorMsg);
       const missingTable = /relation|does not exist|schema cache|Could not find the table/i.test(errorMsg);
       return {
         success: false,
+        instanceId,
         isRlsError: isRls,
         message: missingTable
           ? 'جداول المزامنة غير موجودة بعد في Supabase. شغّل سكربت المخطط الآمن (الإصدار 3) من تبويب كود إنشاء الجداول ثم أعد المحاولة. بياناتك المحلية لم تتغير.'
@@ -1413,6 +1796,61 @@ export class SupabaseService {
             : errorMsg,
       };
     }
+  }
+
+  /** دمج لقطتين على مستوى السجل مع الشواهد، بلا إعادة ختم أي وارد */
+  private static mergeSnapshots(
+    local: SyncSnapshot,
+    remote: SyncSnapshot
+  ): { data: SyncSnapshot; stats: Record<string, MergeStats> } {
+    const stats: Record<string, MergeStats> = {};
+    let tombstones = mergeTombstones(local.tombstones, remote.tombstones);
+    const mergeCollection = <T extends SyncRecord>(
+      collection: SyncCollectionName,
+      localList: T[],
+      remoteList: T[],
+      appendOnly = false
+    ): T[] => {
+      if (appendOnly) {
+        const { merged, stats: st } = mergeRecords(localList, remoteList);
+        stats[collection] = st;
+        return merged;
+      }
+      const res = mergeWithTombstones(collection, localList, remoteList, tombstones, []);
+      tombstones = res.tombstones;
+      stats[collection] = res.stats;
+      return res.visible;
+    };
+    const data: SyncSnapshot = {
+      entities: mergeCollection('entities', local.entities, remote.entities),
+      medicines: mergeCollection('medicines', local.medicines, normalizeMedicines(remote.medicines)),
+      sales: mergeCollection('sales', local.sales, remote.sales),
+      transactions: mergeCollection('transactions', local.transactions, remote.transactions),
+      expenses: mergeCollection('expenses', local.expenses, remote.expenses),
+      purchases: mergeCollection('purchases', local.purchases, remote.purchases),
+      movements: mergeCollection('movements', local.movements, remote.movements, true),
+      shifts: mergeCollection('shifts', local.shifts, remote.shifts),
+      audit: mergeCollection('audit', local.audit, remote.audit, true),
+      settings: mergeSettings(local.settings, sanitizeSettingsForSync(remote.settings)),
+      tombstones,
+    };
+    return { data, stats };
+  }
+
+  /** حفظ نتيجة دمج محلياً بطوابعها الأصلية لصيدلية محددة حصراً */
+  private static saveSnapshotLocal(snapshot: SyncSnapshot, instanceId: string): void {
+    const opts = { trackDeletions: false, preserveStamps: true };
+    AppStorage.saveEntities(snapshot.entities, instanceId, opts);
+    AppStorage.saveMedicines(snapshot.medicines, instanceId, opts);
+    AppStorage.saveSales(snapshot.sales, instanceId, opts);
+    AppStorage.saveTransactions(snapshot.transactions, instanceId, opts);
+    AppStorage.saveExpenses(snapshot.expenses, instanceId, opts);
+    AppStorage.savePurchases(snapshot.purchases, instanceId, opts);
+    AppStorage.saveMovements(snapshot.movements, instanceId, opts);
+    AppStorage.saveShifts(snapshot.shifts, instanceId, opts);
+    AppStorage.saveAudit(snapshot.audit, instanceId, opts);
+    AppStorage.saveSettings(snapshot.settings, instanceId, { preserveStamps: true });
+    AppStorage.saveTombstones(snapshot.tombstones, instanceId);
   }
 
   /**
@@ -1443,11 +1881,10 @@ export class SupabaseService {
 
   /**
    * دور المستخدم على الخادم من جدول pharmacy_members.
-   * مالك الصيدلية (صاحب البيانات) مدير دائماً. العضو الموظف يأخذ
-   * دوره من صف عضويته الذي أنشأه المالك، لا من user_metadata القابل
-   * للتعديل ذاتياً. إن لم توجد عضوية فالدور صيدلي (الأقل صلاحية).
-   * يتطلب إعداداً يدوياً: حساب Supabase Auth منفصل لكل موظف وصف
-   * عضوية يضيفه المالك (انظر README).
+   * عضوية صريحة فقط: لا عضوية = لا صلاحية (null) أبداً admin، فحساب
+   * غريب لا يرث الإدارة لمجرد غياب صفّه. مالك الصيدلية يحتاج صف
+   * عضوية admin صريحاً (سكربت SQL يملؤه للمالكين الحاليين، أو يُضاف
+   * يدوياً). لا يُؤخذ الدور من user_metadata القابل للتعديل ذاتياً.
    */
   static async getServerRole(): Promise<'pharmacist' | 'accountant' | 'admin' | null> {
     const client = this.getClient();
@@ -1457,13 +1894,10 @@ export class SupabaseService {
     try {
       const { data, error } = await client
         .from('pharmacy_members')
-        .select('owner_id, role')
-        .eq('user_id', uid)
-        .limit(1);
+        .select('owner_id, user_id, role')
+        .eq('user_id', uid);
       if (error) return null; // الجدول غير مهيأ بعد (قبل الإصدار 3)
-      if (!data || data.length === 0) return 'admin'; // حساب المالك نفسه، بلا عضوية موظف
-      const role = data[0].role;
-      return role === 'admin' || role === 'accountant' ? role : 'pharmacist';
+      return resolveServerRole(data || [], uid);
     } catch {
       return null;
     }
@@ -1534,6 +1968,8 @@ export class SupabaseService {
         return { success: false, error: error.message };
       }
 
+      // تبديل حساب أثناء مزامنة يلغيها بأمان قبل أي كتابة بالحساب الجديد
+      this.contextGeneration++;
       // الدور لا يُؤخذ من user_metadata لأنه قابل للتعديل من المستخدم نفسه. الصلاحيات المحلية تتحكم بها كلمات المرور/الـ PIN.
       return {
         success: true,
@@ -1593,6 +2029,7 @@ export class SupabaseService {
       // الدور من جدول العضوية على الخادم إن هُيّئ، وإلا الأقل صلاحية.
       // لا يُؤخذ أبداً من user_metadata لأنه قابل للتعديل من المستخدم نفسه.
       const serverRole = await this.getServerRole();
+      if (!serverRole) return null; // لا عضوية = لا صلاحية خادمية
       return serverRole === 'admin' ? 'admin' : 'pharmacist';
     } catch {
       return null;
@@ -1606,6 +2043,7 @@ export class SupabaseService {
     const client = this.getClient();
     if (!client) return true;
     try {
+      this.contextGeneration++;
       await client.auth.signOut();
       return true;
     } catch {

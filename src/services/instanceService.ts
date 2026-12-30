@@ -2,6 +2,7 @@ import { CryptoService } from './cryptoService';
 import { lockSecondsRemaining, recordFailure, resetThrottle } from './throttle';
 import { AppSettings } from '../types';
 import { defaultLicense, defaultSettings } from './storage';
+import { buildShareSyncParams, validateSupabaseConfig } from './syncGuards';
 
 export interface PharmacyInstance {
   id: string; // Unique slug identifier, e.g. "default", "pharma-alamal", "hebron-main"
@@ -307,7 +308,12 @@ export class InstanceService {
       pin: params.pin?.trim() || '',
       username: params.username?.trim() || '',
       isProtected: params.isProtected !== undefined ? params.isProtected : false,
-      supabaseConfig: params.supabaseConfig,
+      // لا يُحفظ إعداد Supabase غير صالح أو بمفتاح service_role أبداً
+      supabaseConfig:
+        params.supabaseConfig &&
+        validateSupabaseConfig(params.supabaseConfig.url, params.supabaseConfig.anonKey).ok
+          ? params.supabaseConfig
+          : undefined,
     };
 
     if (params.password && params.password.trim()) {
@@ -320,7 +326,11 @@ export class InstanceService {
     instances.push(newInstance);
     this.saveInstances(instances);
 
-    if (params.supabaseConfig?.url && params.supabaseConfig?.anonKey) {
+    if (
+      params.supabaseConfig?.url &&
+      params.supabaseConfig?.anonKey &&
+      validateSupabaseConfig(params.supabaseConfig.url, params.supabaseConfig.anonKey).ok
+    ) {
       const key = `pharma_supabase_config_v1_inst_${uniqueId}`;
       safeSet(key, JSON.stringify({
         url: params.supabaseConfig.url.trim(),
@@ -339,12 +349,19 @@ export class InstanceService {
     instanceId: string,
     config: { url: string; anonKey: string } | undefined
   ): void {
+    // رفض service_role/رابط غير صالح: لا يُحفظ في سجل الصيدلية ولا إعدادها
+    const valid =
+      config?.url && config?.anonKey
+        ? validateSupabaseConfig(config.url, config.anonKey).ok
+          ? config
+          : undefined
+        : config;
     const instances = this.getInstances();
     const idx = instances.findIndex(i => i.id === instanceId);
     if (idx !== -1) {
       instances[idx] = {
         ...instances[idx],
-        supabaseConfig: config,
+        supabaseConfig: valid,
         lastActiveAt: new Date().toISOString(),
       };
       this.saveInstances(instances);
@@ -355,16 +372,23 @@ export class InstanceService {
         ? 'pharma_supabase_config_v1'
         : `pharma_supabase_config_v1_inst_${instanceId}`;
 
-    if (config?.url && config?.anonKey) {
+    if (valid?.url && valid?.anonKey) {
+      // الحفاظ على حقول الإعداد الكامل (ربط المشروع/الحساب، آخر مزامنة)
+      let existing: Record<string, unknown> = {};
+      try {
+        const raw = safeGet(storageKey);
+        if (raw) existing = JSON.parse(raw);
+      } catch {}
       safeSet(
         storageKey,
         JSON.stringify({
-          url: config.url.trim(),
-          anonKey: config.anonKey.trim(),
+          ...existing,
+          url: valid.url.trim(),
+          anonKey: valid.anonKey.trim(),
           isConnected: true,
         })
       );
-    } else {
+    } else if (!config) {
       safeSet(
         storageKey,
         JSON.stringify({
@@ -374,6 +398,7 @@ export class InstanceService {
         })
       );
     }
+    // إعداد غير صالح قُدّم صراحة: يُتجاهل ولا يمحو الربط القائم
   }
 
   /**
@@ -428,8 +453,12 @@ export class InstanceService {
     const base = this.buildInstanceUrl(instanceId);
     if (!base) return '';
     const inst = this.getInstanceById(instanceId) || (instanceId === 'default' ? DEFAULT_INSTANCE : undefined);
-    if (inst?.supabaseConfig?.url && inst?.supabaseConfig?.anonKey) {
-      return `${base}&sync_url=${encodeURIComponent(inst.supabaseConfig.url)}&sync_key=${encodeURIComponent(inst.supabaseConfig.anonKey)}`;
+    // مفتاح anon المُتحقق منه فقط يُضمَّن في رابط المشاركة؛ غيره لا يُضمَّن أصلاً
+    const share = inst?.supabaseConfig
+      ? buildShareSyncParams(inst.supabaseConfig.url, inst.supabaseConfig.anonKey)
+      : null;
+    if (share) {
+      return `${base}&sync_url=${encodeURIComponent(share.sync_url)}&sync_key=${encodeURIComponent(share.sync_key)}`;
     }
     return base;
   }

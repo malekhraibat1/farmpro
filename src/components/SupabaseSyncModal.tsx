@@ -26,6 +26,8 @@ import {
   SUPABASE_SQL_SCHEMA,
   SUPABASE_RLS_FIX_SQL,
   cleanAndValidateSupabaseUrl,
+  needsSwitchConfirmation,
+  validateSupabaseConfig,
 } from '../services/supabaseService';
 import { InstanceService } from '../services/instanceService';
 import { Entity, Medicine, SaleInvoice, FinancialTransaction, Expense, AppSettings, PurchaseInvoice, StockMovement, Shift } from '../types';
@@ -49,7 +51,7 @@ interface SupabaseSyncModalProps {
     movements?: StockMovement[];
     shifts?: Shift[];
     settings?: AppSettings;
-  }) => void;
+  }, instanceId?: string) => void;
 }
 
 export const SupabaseSyncModal: React.FC<SupabaseSyncModalProps> = ({
@@ -144,13 +146,38 @@ export const SupabaseSyncModal: React.FC<SupabaseSyncModalProps> = ({
 
     if (res.success) {
       const finalUrl = res.correctedUrl || url.trim();
+      const check = validateSupabaseConfig(finalUrl, anonKey);
+      if (!check.ok) {
+        setTestResult({ success: false, message: check.error || 'إعداد Supabase غير صالح.' });
+        return;
+      }
+      const existing = SupabaseService.getConfig();
+      const switching = needsSwitchConfirmation(existing, { url: finalUrl, anonKey: anonKey.trim() });
+      if (
+        switching &&
+        !window.confirm(
+          `هذا مشروع/مفتاح Supabase مختلف (${check.projectRef}) عن المربوط بهذه الصيدلية حالياً.\n\nالمزامنة بعده قد تدمج بيانات هذه الصيدلية مع بيانات ذلك المشروع أو ترفعها لحساب آخر. هل التبديل مقصود؟`
+        )
+      ) {
+        setTestResult({
+          success: false,
+          message: 'أُلغي تبديل مشروع Supabase؛ بقي الربط الحالي كما هو ولم تُدمج أي بيانات.',
+        });
+        return;
+      }
       const updatedConfig: SupabaseConfig = {
         url: finalUrl,
         anonKey: anonKey.trim(),
         isConnected: true,
       };
-      SupabaseService.saveConfig(updatedConfig);
-      setConfig(updatedConfig);
+      const saveError = SupabaseService.saveConfig(updatedConfig, undefined, {
+        allowRebind: switching,
+      });
+      if (saveError) {
+        setTestResult({ success: false, message: saveError });
+        return;
+      }
+      setConfig(SupabaseService.getConfig());
     }
   };
 
@@ -174,11 +201,23 @@ export const SupabaseSyncModal: React.FC<SupabaseSyncModalProps> = ({
   }, [config.url, config.anonKey]);
 
   const handleAuthSignIn = async () => {
+    const switchingAccount =
+      !!signedInEmail && signedInEmail.trim().toLowerCase() !== authEmail.trim().toLowerCase();
+    if (
+      switchingAccount &&
+      !window.confirm(
+        `أنت مسجَّل دخولك بحساب مختلف (${signedInEmail}).\n\nالتبديل لحساب آخر قد يرفع بيانات هذه الصيدلية لحساب شخصي أو يدمجها مع صيدلية أخرى عند المزامنة. هل التبديل مقصود؟`
+      )
+    ) {
+      setAuthMsg('أُلغي تبديل حساب Supabase؛ بقي الحساب الحالي كما هو.');
+      return;
+    }
     setAuthBusy(true);
     setAuthMsg('');
     const res = await SupabaseService.signIn(authEmail, authPass);
     setAuthBusy(false);
     if (res.success) {
+      if (switchingAccount) SupabaseService.clearBinding();
       setSignedInEmail(authEmail.trim());
       setAuthPass('');
       setAuthMsg('تم تسجيل الدخول بنجاح.');
@@ -212,6 +251,10 @@ export const SupabaseSyncModal: React.FC<SupabaseSyncModalProps> = ({
   // الرفع والسحب صارا مزامنة دمج واحدة: الأحدث يفوز لكل سجل،
   // ولا تُستبدل بيانات هذا الجهاز ولا بيانات الأجهزة الأخرى بالكامل.
   const runFullSync = async () => {
+    if (isSyncing || SupabaseService.isSyncing) {
+      setSyncStatus('توجد مزامنة جارية بالفعل (يدوية أو دورية)؛ انتظر انتهاءها.');
+      return { success: false, message: 'مزامنة جارية' } as Awaited<ReturnType<typeof SupabaseService.syncNow>>;
+    }
     setIsSyncing(true);
     setIsRlsError(false);
     setSyncStatus('جاري المزامنة الكاملة والدمج مع Supabase...');
@@ -227,7 +270,7 @@ export const SupabaseSyncModal: React.FC<SupabaseSyncModalProps> = ({
     setSyncStatus(res.message);
     if (res.isRlsError) setIsRlsError(true);
     if (res.data) {
-      onApplyImportedData(res.data);
+      onApplyImportedData(res.data, res.instanceId);
       setConfig(SupabaseService.getConfig());
     }
     return res;
@@ -459,7 +502,7 @@ export const SupabaseSyncModal: React.FC<SupabaseSyncModalProps> = ({
                     dir="ltr"
                   />
                   <span className="text-xs text-slate-400 mt-1 block">
-                    تأخذه من: Supabase Project Settings -&gt; API -&gt; Project API keys -&gt; مفتاح anon (public)
+                    تأخذه من: Supabase Project Settings -&gt; API -&gt; Project API keys -&gt; مفتاح anon (public) حصراً. مفتاح service_role السري يُرفض ولا يُحفظ أبداً لأنه يتجاوز كل سياسات الأمان.
                   </span>
                 </div>
 

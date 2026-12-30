@@ -20,7 +20,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { QRCodeDisplay } from './QRCodeDisplay';
-import { SupabaseService, SupabaseConfig } from '../services/supabaseService';
+import { SupabaseService, SupabaseConfig, buildShareSyncParams } from '../services/supabaseService';
 import { Entity, Medicine, SaleInvoice, FinancialTransaction, Expense, AppSettings } from '../types';
 
 interface DeviceSyncModalProps {
@@ -70,20 +70,19 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Generate pairing URL
-  // If Supabase is connected, include connection parameters in query string for automatic 1-tap phone setup
+  // Generate pairing URL. Only a validated anon (public) key may be
+  // embedded; a service_role/unknown key yields a plain URL with no key.
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
   const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
   let shareableUrl = `${currentOrigin}${currentPath}`;
-
-  if (supabaseConfig.isConnected && supabaseConfig.url && supabaseConfig.anonKey) {
-    try {
-      const encodedUrl = encodeURIComponent(supabaseConfig.url);
-      const encodedKey = encodeURIComponent(supabaseConfig.anonKey);
-      shareableUrl = `${currentOrigin}${currentPath}?sync_url=${encodedUrl}&sync_key=${encodedKey}`;
-    } catch {
-      shareableUrl = `${currentOrigin}${currentPath}`;
-    }
+  const shareParams = supabaseConfig.isConnected
+    ? buildShareSyncParams(supabaseConfig.url, supabaseConfig.anonKey)
+    : null;
+  if (shareParams) {
+    shareableUrl =
+      `${currentOrigin}${currentPath}` +
+      `?sync_url=${encodeURIComponent(shareParams.sync_url)}` +
+      `&sync_key=${encodeURIComponent(shareParams.sync_key)}`;
   }
 
   const handleCopyLink = () => {
@@ -102,27 +101,17 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
     setSyncFeedback(null);
 
     try {
-      // 1. Pull latest data from cloud
-      const pullResult = await SupabaseService.pullAllDataFromSupabase();
-      if (pullResult.success && pullResult.data) {
-        onApplyImportedData(pullResult.data);
-        setSyncFeedback('🎉 تم التزامن بنجاح! تم تحديث كافة الفواتير والأدوية من السيرفر السحابي.');
-      } else {
-        // If pull empty or initial, push local data
-        const pushResult = await SupabaseService.pushAllDataToSupabase(
-          entities,
-          medicines,
-          sales,
-          transactions,
-          expenses,
-          settings
-        );
-        if (pushResult.success) {
-          setSyncFeedback('✅ تم رفع وتحديث بيانات الصيدلية إلى السيرفر السحابي بنجاح!');
-        } else {
-          setSyncFeedback(`خطأ في المزامنة: ${pushResult.message}`);
-        }
-      }
+      // مزامنة دمج واحدة بقفل واحد (لا سحب ثم رفع منفصلان يتنافسان)
+      const res = await SupabaseService.syncNow({
+        entities,
+        medicines,
+        sales,
+        transactions,
+        expenses,
+        settings,
+      });
+      if (res.data) onApplyImportedData(res.data, res.instanceId);
+      setSyncFeedback(res.success ? `🎉 ${res.message}` : `خطأ في المزامنة: ${res.message}`);
     } catch (e: any) {
       setSyncFeedback(`خطأ: ${e.message || 'فشلت المزامنة'}`);
     } finally {
@@ -283,6 +272,11 @@ export const DeviceSyncModal: React.FC<DeviceSyncModalProps> = ({
                 <p className="text-[11px] text-slate-500 mt-3 max-w-xs leading-relaxed">
                   افتح كاميرا الآيفون أو الأندرويد ووجّهها نحو الرمز أعلاه، سيظهر لك إشعار بفتح الموقع مع كافة إعدادات التزامن فورياً!
                 </p>
+                {shareParams && (
+                  <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-3 max-w-xs leading-relaxed">
+                    تحذير: الرمز/الرابط يحمل مفتاح anon العام لمشروعك. هو وحده لا يفتح البيانات دون تسجيل الدخول، لكن شاركه مع أجهزة صيدليتك فقط ولا تنشره.
+                  </p>
+                )}
 
                 <div className="mt-4 w-full flex items-center gap-2">
                   <input

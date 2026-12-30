@@ -14,7 +14,20 @@ import {
 } from './types';
 import { AppStorage, defaultSettings } from './services/storage';
 import { ThemeService, ThemeId } from './services/themeService';
-import { SupabaseService } from './services/supabaseService';
+import {
+  SupabaseService,
+  needsSwitchConfirmation,
+  validateSupabaseConfig,
+} from './services/supabaseService';
+import {
+  mergeRecords,
+  mergeSettings,
+  mergeTombstones,
+  mergeWithTombstones,
+  reconcileEntityBalances,
+  reconcileMedicineStock,
+  sanitizeSettingsForSync,
+} from './services/syncMerge';
 import { Header } from './components/Header';
 import { Sidebar, NavTab } from './components/Sidebar';
 import { MobileNav } from './components/MobileNav';
@@ -98,6 +111,8 @@ export default function App() {
 
   // Switch active pharmacy workspace instance
   const handleSwitchInstance = useCallback((newInstanceId: string) => {
+    // تبديل الصيدلية أثناء مزامنة يلغيها بأمان قبل أي تلوث متبادل
+    SupabaseService.notifyContextChanged();
     InstanceService.setActiveInstanceId(newInstanceId);
     setEntities(AppStorage.getEntities(newInstanceId));
     setMedicines(AppStorage.getMedicines(newInstanceId));
@@ -180,31 +195,45 @@ export default function App() {
         if (syncUrl && syncKey) {
           const currentConfig = SupabaseService.getConfig(targetInstanceId);
           const decodedUrl = decodeURIComponent(syncUrl);
-          // أمان: لا نربط الجهاز بخادم من رابط إلا إذا كان https وبموافقة صريحة من المستخدم
-          let urlOk = false;
-          try {
-            urlOk = new URL(decodedUrl).protocol === 'https:';
-          } catch {}
+          const decodedKey = decodeURIComponent(syncKey);
+          // أمان: https لمشروع supabase.co ومفتاح anon فقط (service_role
+          // يُرفض ولا يُحفظ)، وموافقة صريحة تسمّي المشروع، وتأكيد
+          // إضافي عند تبديل مشروع/مفتاح قائم حتى لا تُدمج صيدليتان.
+          const check = validateSupabaseConfig(decodedUrl, decodedKey);
+          const switching = needsSwitchConfirmation(currentConfig, {
+            url: decodedUrl,
+            anonKey: decodedKey,
+          });
           const approved =
-            urlOk &&
-            (currentConfig.url === decodedUrl ||
+            check.ok &&
+            (!switching ||
               window.confirm(
-                `يطلب هذا الرابط ربط الجهاز بقاعدة البيانات التالية:\n${decodedUrl}\n\nقد تُستبدل بياناتك المحلية ببيانات هذا الخادم. هل تثق بمصدر الرابط وتريد المتابعة؟`
-              ));
+                `يطلب هذا الرابط ربط هذه الصيدلية بمشروع Supabase مختلف (${check.projectRef}) عن الحالي.\n\nالمزامنة بعدها قد تدمج بيانات هذه الصيدلية مع بيانات ذلك المشروع. هل التبديل مقصود وتثق بمصدر الرابط؟`
+              )) &&
+            (currentConfig.url === decodedUrl && currentConfig.anonKey === decodedKey
+              ? true
+              : window.confirm(
+                  `يطلب هذا الرابط ربط الجهاز بمشروع Supabase (${check.projectRef}) بمفتاح anon العام.\n\nالمفتاح العام وحده لا يفتح البيانات (يلزم تسجيل الدخول)، لكن لا تقبل روابط ربط إلا من أجهزة صيدليتك. هل تريد المتابعة؟`
+                ));
           if (!approved) {
+            if (!check.ok) showToast(check.error || 'رابط ربط Supabase غير صالح.', 'error');
             window.history.replaceState({}, document.title, window.location.pathname);
-          } else if (currentConfig.url !== decodedUrl || currentConfig.anonKey !== syncKey) {
-            SupabaseService.saveConfig(
+          } else if (currentConfig.url !== decodedUrl || currentConfig.anonKey !== decodedKey) {
+            const saveError = SupabaseService.saveConfig(
               {
-                url: decodeURIComponent(syncUrl),
-                anonKey: decodeURIComponent(syncKey),
+                url: decodedUrl,
+                anonKey: decodedKey,
                 isConnected: true,
                 lastSyncedAt: new Date().toLocaleTimeString('ar-EG'),
               },
-              targetInstanceId
+              targetInstanceId,
+              { allowRebind: switching }
             );
-            showToast('🎉 تم ربط هذا الجهاز تلقائياً بقاعدة بيانات الصيدلية السحابية (Supabase) بنجاح!', 'success');
-            // Clean URL query to keep it clean
+            if (saveError) {
+              showToast(saveError, 'error');
+            } else {
+              showToast('🎉 تم ربط هذا الجهاز تلقائياً بقاعدة بيانات الصيدلية السحابية (Supabase) بنجاح!', 'success');
+            }
             window.history.replaceState({}, document.title, window.location.pathname);
           }
         }
@@ -304,24 +333,20 @@ export default function App() {
   }, [currentRole, settings.sessionTimeoutMinutes, showToast]);
 
   // مزامنة دورية كاملة (دمج متعدد الأجهزة) كل 10 دقائق إذا كان متصلاً.
-  // النتيجة المدمجة تُطبَّق على الحالة فوراً، وإلا كتبت الحالة القديمة
-  // فوق ما جاء من الأجهزة الأخرى عند أول حفظ تالٍ.
+  // قفل المزامنة الواحد داخل SupabaseService يمنع تزامنها مع اليدوية،
+  // والنتيجة تُطبَّق فقط إن بقيت الصيدلية نفسها نشطة.
   useEffect(() => {
-    const activeInstId = InstanceService.getActiveInstanceId();
-    const config = SupabaseService.getConfig(activeInstId);
-    if (!config.isConnected) return;
-
-    let syncing = false;
     const syncInterval = setInterval(async () => {
-      if (syncing || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
-      syncing = true;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const activeInstId = InstanceService.getActiveInstanceId();
+      if (!SupabaseService.getConfig(activeInstId).isConnected) return;
       try {
         const res = await SupabaseService.syncNow();
-        if (res.data) handleApplyImportedData(res.data);
+        if (res.data && res.instanceId === InstanceService.getActiveInstanceId()) {
+          handleApplyImportedData(res.data, res.instanceId);
+        }
       } catch (err) {
         console.warn('Periodic background Supabase sync failed:', err);
-      } finally {
-        syncing = false;
       }
     }, 10 * 60 * 1000);
 
@@ -824,44 +849,87 @@ export default function App() {
 
   // تطبيق نتيجة مزامنة مدمجة (محلي + سحابي) على الحالة والتخزين.
   // الحفظ هنا بلا تتبع حذف: ما غاب من النتيجة حُذف أصلاً بشاهد حذف.
-  const handleApplyImportedData = (data: {
-    entities: Entity[];
-    medicines: Medicine[];
-    sales: SaleInvoice[];
-    transactions: FinancialTransaction[];
-    expenses: Expense[];
-    purchases?: PurchaseInvoice[];
-    movements?: StockMovement[];
-    shifts?: Shift[];
-    settings?: AppSettings;
-  }) => {
-    const normalized = normalizeMedicines(data.medicines);
-    const noTrack = { trackDeletions: false };
-    setEntities(data.entities);
-    setMedicines(normalized);
-    setSales(data.sales);
-    setTransactions(data.transactions);
-    setExpenses(data.expenses);
-    AppStorage.saveEntities(data.entities, undefined, noTrack);
-    AppStorage.saveMedicines(normalized, undefined, noTrack);
-    AppStorage.saveSales(data.sales, undefined, noTrack);
-    AppStorage.saveTransactions(data.transactions, undefined, noTrack);
-    AppStorage.saveExpenses(data.expenses, undefined, noTrack);
-    if (data.purchases) {
-      setPurchases(data.purchases);
-      AppStorage.savePurchases(data.purchases, undefined, noTrack);
-    }
-    if (data.movements) {
-      setMovements(data.movements);
-      AppStorage.saveMovements(data.movements, undefined, noTrack);
-    }
-    if (data.shifts) {
-      setShifts(data.shifts);
-      AppStorage.saveShifts(data.shifts, undefined, noTrack);
-    }
+  const handleApplyImportedData = (
+    data: {
+      entities: Entity[];
+      medicines: Medicine[];
+      sales: SaleInvoice[];
+      transactions: FinancialTransaction[];
+      expenses: Expense[];
+      purchases?: PurchaseInvoice[];
+      movements?: StockMovement[];
+      shifts?: Shift[];
+      settings?: AppSettings;
+      tombstones?: import('./types').SyncTombstone[];
+    },
+    instanceId?: string
+  ) => {
+    const activeId = InstanceService.getActiveInstanceId();
+    // نتيجة مزامنة صيدلية أخرى لا تُطبَّق على الواجهة الحالية أبداً
+    if (instanceId && instanceId !== activeId) return;
+    // دمج مع أحدث تخزين محلي بدل الاستبدال: بيع/تعديل حدث أثناء
+    // المزامنة يبقى، والوارد يحتفظ بطابعه الأصلي (preserveStamps)
+    // فلا تُعاد ختم نسخة أقدم كتعديل الآن.
+    let tombstones = mergeTombstones(AppStorage.getTombstones(activeId), data.tombstones || []);
+    const mergeCol = <T extends { id: string; updatedAt?: string; version?: number }>(
+      collection: import('./types').SyncCollectionName,
+      current: T[],
+      incoming: T[] | undefined,
+      appendOnly = false
+    ): T[] => {
+      if (!incoming) return current;
+      if (appendOnly) return mergeRecords(current, incoming).merged;
+      const res = mergeWithTombstones(collection, current, incoming, tombstones, []);
+      tombstones = res.tombstones;
+      return res.visible;
+    };
+    const currentEntities = AppStorage.getEntities(activeId);
+    const currentTransactions = AppStorage.getTransactions(activeId);
+    const currentMedicines = AppStorage.getMedicines(activeId);
+    const currentMovements = AppStorage.getMovements(activeId);
+    const mergedTransactions = mergeCol('transactions', currentTransactions, data.transactions);
+    const mergedMovements = mergeCol('movements', currentMovements, data.movements, true);
+    const mergedPurchases = mergeCol('purchases', AppStorage.getPurchases(activeId), data.purchases);
+    const mergedEntities = reconcileEntityBalances(
+      currentEntities, data.entities,
+      mergeCol('entities', currentEntities, data.entities),
+      currentTransactions, data.transactions, mergedTransactions
+    );
+    const mergedMedicines = normalizeMedicines(
+      reconcileMedicineStock(
+        currentMedicines, data.medicines,
+        mergeCol('medicines', currentMedicines, normalizeMedicines(data.medicines)),
+        currentMovements, data.movements || [], mergedMovements, mergedPurchases
+      ).medicines
+    );
+    const mergedSales = mergeCol('sales', AppStorage.getSales(activeId), data.sales);
+    const mergedExpenses = mergeCol('expenses', AppStorage.getExpenses(activeId), data.expenses);
+    const mergedShifts = mergeCol('shifts', AppStorage.getShifts(activeId), data.shifts);
+    const opts = { trackDeletions: false, preserveStamps: true };
+    setEntities(mergedEntities);
+    setMedicines(mergedMedicines);
+    setSales(mergedSales);
+    setTransactions(mergedTransactions);
+    setExpenses(mergedExpenses);
+    setPurchases(mergedPurchases);
+    setMovements(mergedMovements);
+    setShifts(mergedShifts);
+    AppStorage.saveEntities(mergedEntities, activeId, opts);
+    AppStorage.saveMedicines(mergedMedicines, activeId, opts);
+    AppStorage.saveSales(mergedSales, activeId, opts);
+    AppStorage.saveTransactions(mergedTransactions, activeId, opts);
+    AppStorage.saveExpenses(mergedExpenses, activeId, opts);
+    AppStorage.savePurchases(mergedPurchases, activeId, opts);
+    AppStorage.saveMovements(mergedMovements, activeId, opts);
+    AppStorage.saveShifts(mergedShifts, activeId, opts);
+    AppStorage.saveTombstones(tombstones, activeId);
     if (data.settings) {
-      setSettings(data.settings);
-      AppStorage.saveSettings(data.settings);
+      const mergedSettings = mergeSettings(
+        AppStorage.getSettings(activeId),
+        sanitizeSettingsForSync(data.settings)
+      );
+      setSettings(mergedSettings);
+      AppStorage.saveSettings(mergedSettings, activeId, { preserveStamps: true });
     }
   };
 

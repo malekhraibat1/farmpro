@@ -422,7 +422,7 @@ export class AppStorage {
     }
   }
 
-  static saveEntities(entities: Entity[], instanceId?: string, opts?: { trackDeletions?: boolean }): void {
+  static saveEntities(entities: Entity[], instanceId?: string, opts?: { trackDeletions?: boolean; preserveStamps?: boolean }): void {
     this.saveList('entities', STORAGE_KEYS.ENTITIES, entities, instanceId, opts);
   }
 
@@ -444,7 +444,7 @@ export class AppStorage {
     }
   }
 
-  static saveMedicines(medicines: Medicine[], instanceId?: string, opts?: { trackDeletions?: boolean }): void {
+  static saveMedicines(medicines: Medicine[], instanceId?: string, opts?: { trackDeletions?: boolean; preserveStamps?: boolean }): void {
     this.saveList('medicines', STORAGE_KEYS.MEDICINES, medicines, instanceId, opts);
   }
 
@@ -466,7 +466,7 @@ export class AppStorage {
     }
   }
 
-  static saveSales(sales: SaleInvoice[], instanceId?: string, opts?: { trackDeletions?: boolean }): void {
+  static saveSales(sales: SaleInvoice[], instanceId?: string, opts?: { trackDeletions?: boolean; preserveStamps?: boolean }): void {
     this.saveList('sales', STORAGE_KEYS.SALES, sales, instanceId, opts);
   }
 
@@ -488,7 +488,7 @@ export class AppStorage {
     }
   }
 
-  static saveTransactions(transactions: FinancialTransaction[], instanceId?: string, opts?: { trackDeletions?: boolean }): void {
+  static saveTransactions(transactions: FinancialTransaction[], instanceId?: string, opts?: { trackDeletions?: boolean; preserveStamps?: boolean }): void {
     this.saveList('transactions', STORAGE_KEYS.TRANSACTIONS, transactions, instanceId, opts);
   }
 
@@ -510,7 +510,7 @@ export class AppStorage {
     }
   }
 
-  static saveExpenses(expenses: Expense[], instanceId?: string, opts?: { trackDeletions?: boolean }): void {
+  static saveExpenses(expenses: Expense[], instanceId?: string, opts?: { trackDeletions?: boolean; preserveStamps?: boolean }): void {
     this.saveList('expenses', STORAGE_KEYS.EXPENSES, expenses, instanceId, opts);
   }
 
@@ -540,13 +540,17 @@ export class AppStorage {
    * يمرر trackDeletions:false حتى لا يمحو بيانات الأجهزة الأخرى.
    * حركات المخزون والتدقيق سجلان للإضافة فقط فلا تُتتبع حذوفاتهما
    * (تقليص القائمة عند الحد الأقصى ليس حذفاً مقصوداً).
+   * preserveStamps: تطبيق نتيجة مزامنة/دمج واردة. السجل الوارد يحتفظ
+   * بطابعه/إصداره الأصليين حرفياً ولو اختلف محتواه عن المحفوظ، فلا
+   * تُعاد ختم نسخة أقدم كأنها تعديل الآن فتتغلب على تعديل جهاز ثالث.
+   * الختم الجديد للتعديلات المحلية الحقيقية فقط (المسار الافتراضي).
    */
   private static saveList<T extends SyncRecord>(
     collection: SyncCollectionName,
     baseKey: string,
     list: T[],
     instanceId?: string,
-    opts?: { trackDeletions?: boolean }
+    opts?: { trackDeletions?: boolean; preserveStamps?: boolean }
   ): void {
     const target = instanceId || this.getActiveInstanceId();
     const key = getInstanceKey(baseKey, target);
@@ -560,6 +564,12 @@ export class AppStorage {
     const now = new Date().toISOString();
     const stamped = (list || []).map(record => {
       if (!record || typeof record.id !== 'string') return record;
+      if (opts?.preserveStamps) {
+        // وارد من مزامنة: الطابع الأصلي يبقى. الناقص فقط يُستنتج من
+        // تاريخ السجل (لا «الآن») حتى لا يبدو أحدث مما هو.
+        if (record.updatedAt && typeof record.version === 'number') return record;
+        return ensureSyncMeta([record])[0];
+      }
       const prev = prevById.get(record.id);
       if (!prev) {
         // سجل وارد من مزامنة/نسخة احتياطية يحمل ختمه: نحتفظ به
@@ -619,14 +629,14 @@ export class AppStorage {
   static getPurchases(instanceId?: string): PurchaseInvoice[] {
     return this.readList<PurchaseInvoice>(STORAGE_KEYS.PURCHASES, instanceId);
   }
-  static savePurchases(list: PurchaseInvoice[], instanceId?: string, opts?: { trackDeletions?: boolean }): void {
+  static savePurchases(list: PurchaseInvoice[], instanceId?: string, opts?: { trackDeletions?: boolean; preserveStamps?: boolean }): void {
     this.saveList('purchases', STORAGE_KEYS.PURCHASES, list, instanceId, opts);
   }
 
   static getMovements(instanceId?: string): StockMovement[] {
     return this.readList<StockMovement>(STORAGE_KEYS.MOVEMENTS, instanceId);
   }
-  static saveMovements(list: StockMovement[], instanceId?: string, opts?: { trackDeletions?: boolean }): void {
+  static saveMovements(list: StockMovement[], instanceId?: string, opts?: { trackDeletions?: boolean; preserveStamps?: boolean }): void {
     // نحتفظ بآخر 30,000 حركة فقط حتى لا يتضخم التخزين
     const capped = list.length > 30000 ? list.slice(list.length - 30000) : list;
     this.saveList('movements', STORAGE_KEYS.MOVEMENTS, capped, instanceId, opts);
@@ -635,14 +645,14 @@ export class AppStorage {
   static getShifts(instanceId?: string): Shift[] {
     return this.readList<Shift>(STORAGE_KEYS.SHIFTS, instanceId);
   }
-  static saveShifts(list: Shift[], instanceId?: string, opts?: { trackDeletions?: boolean }): void {
+  static saveShifts(list: Shift[], instanceId?: string, opts?: { trackDeletions?: boolean; preserveStamps?: boolean }): void {
     this.saveList('shifts', STORAGE_KEYS.SHIFTS, list, instanceId, opts);
   }
 
   static getAudit(instanceId?: string): AuditEntry[] {
     return this.readList<AuditEntry>(STORAGE_KEYS.AUDIT, instanceId);
   }
-  static saveAudit(list: AuditEntry[], instanceId?: string, opts?: { trackDeletions?: boolean }): void {
+  static saveAudit(list: AuditEntry[], instanceId?: string, opts?: { trackDeletions?: boolean; preserveStamps?: boolean }): void {
     const capped = list.length > 3000 ? list.slice(list.length - 3000) : list;
     this.saveList('audit', STORAGE_KEYS.AUDIT, capped, instanceId, opts);
   }
@@ -683,7 +693,7 @@ export class AppStorage {
     }
   }
 
-  static saveSettings(settings: AppSettings, instanceId?: string): void {
+  static saveSettings(settings: AppSettings, instanceId?: string, opts?: { preserveStamps?: boolean }): void {
     const key = getInstanceKey(STORAGE_KEYS.SETTINGS, instanceId);
     let previous: AppSettings | null = null;
     try {
@@ -691,7 +701,12 @@ export class AppStorage {
       if (rawPrev) previous = JSON.parse(rawPrev);
     } catch {}
     let toSave = settings;
-    if (previous && sameContent(
+    if (opts?.preserveStamps) {
+      // إعدادات واردة من مزامنة: طابعها الأصلي يبقى ولا تُختم الآن
+      toSave = settings.updatedAt
+        ? settings
+        : { ...settings, updatedAt: previous?.updatedAt || EPOCH_ISO, version: settings.version || previous?.version || 1 };
+    } else if (previous && sameContent(
       { id: 'main_config', ...(previous as unknown as Record<string, unknown>) } as SyncRecord,
       { id: 'main_config', ...(settings as unknown as Record<string, unknown>) } as SyncRecord
     )) {
@@ -797,7 +812,7 @@ export class AppStorage {
       // الآن حتى تفوز عند المزامنة، لكن غياب سجل من النسخة لا يحذفه
       // من الأجهزة الأخرى (لا شواهد حذف من الاستعادة).
       const now = new Date().toISOString();
-      const noTrack = { trackDeletions: false };
+      const noTrack = { trackDeletions: false, preserveStamps: true };
       if (entities) this.saveEntities(stampRecords(entities, now), target, noTrack);
       if (medicines) this.saveMedicines(stampRecords(normalizeMedicines(medicines), now), target, noTrack);
       if (sales) this.saveSales(stampRecords(sales, now), target, noTrack);
@@ -810,7 +825,7 @@ export class AppStorage {
       const tombstones = arr(data.tombstones);
       if (tombstones) this.saveTombstones(tombstones, target);
       if (data.settings && typeof data.settings === 'object') {
-        this.saveSettings({ ...data.settings, updatedAt: now, version: (data.settings.version || 1) + 1 }, target);
+        this.saveSettings({ ...data.settings, updatedAt: now, version: (data.settings.version || 1) + 1 }, target, { preserveStamps: true });
       }
       return true;
     } catch (e) {

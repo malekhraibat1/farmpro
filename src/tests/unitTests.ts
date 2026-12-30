@@ -14,7 +14,7 @@ import {
   ExpenseSchema,
   SaleInvoiceSchema,
 } from '../services/validationService';
-import { cleanAndValidateSupabaseUrl } from '../services/supabaseService';
+import { cleanAndValidateSupabaseUrl, SUPABASE_SQL_SCHEMA } from '../services/supabaseService';
 import {
   round2,
   computeTotals,
@@ -53,7 +53,23 @@ import {
   stampRecord,
   sanitizeSettingsForSync,
   mergeSettings,
+  clampFutureStamp,
+  planConditionalPush,
+  reconcileEntityBalances,
+  reconcileMedicineStock,
+  shouldDeleteServerRecord,
 } from '../services/syncMerge';
+import {
+  SyncLock,
+  buildShareSyncParams,
+  cursorFilter,
+  dedupePagedRows,
+  evaluateSyncBinding,
+  needsSwitchConfirmation,
+  resolveServerRole,
+  supabaseKeyRole,
+  validateSupabaseConfig,
+} from '../services/syncGuards';
 import type { AppSettings, SyncTombstone } from '../types';
 
 export async function runAllTests(): Promise<{ passed: number; failed: number; results: string[] }> {
@@ -490,6 +506,233 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   assert(mergedSettings.pharmacyName === 'صيدلية أحدث' && mergedSettings.pincodeHash === 'hash' && mergedSettings.license.licenseKey === 'KEY', 'الإعدادات الأحدث تفوز للحقول العامة وأسرار الجهاز لا تُستبدل');
   const keptSettings = mergeSettings(localSettings, { pharmacyName: 'أقدم', updatedAt: '2026-01-01T09:00:00.000Z', version: 9 });
   assert(keptSettings.pharmacyName === 'صيدلية محلية', 'الإعدادات المحلية الأحدث لا تتغلب عليها نسخة أقدم');
+
+
+  // ======================= إصلاحات P0 للمزامنة =======================
+  results.push('\n[P0-1] لا إعادة ختم وارد + جهاز ثالث + طابع مستقبلي:');
+  const p0Now = Date.parse('2026-02-01T10:00:00.000Z');
+  const incomingOld = rec('a', 'وارد أقدم', '2026-01-01T10:00:00.000Z', 2);
+  AppStorage.saveEntities(
+    [{ ...mkEntity({ id: 'p0-ent', name: 'محلي' }), updatedAt: '2026-01-15T10:00:00.000Z', version: 3 } as any],
+    'unit_test_sync_p0',
+    { trackDeletions: false, preserveStamps: true }
+  );
+  AppStorage.saveEntities(
+    [{ ...mkEntity({ id: 'p0-ent', name: 'وارد مختلف المحتوى' }), updatedAt: incomingOld.updatedAt, version: 2 } as any],
+    'unit_test_sync_p0',
+    { trackDeletions: false, preserveStamps: true }
+  );
+  const preserved = AppStorage.getEntities('unit_test_sync_p0')[0] as any;
+  assert(
+    preserved.updatedAt === '2026-01-01T10:00:00.000Z' && preserved.version === 2,
+    'حفظ نتيجة مزامنة واردة يحتفظ بالطابع/الإصدار الأصليين ولا يختم الآن'
+  );
+  const thirdDevice = mergeRecords(
+    [preserved],
+    [{ ...preserved, name: 'تعديل جهاز ثالث', updatedAt: '2026-01-20T10:00:00.000Z', version: 4 }],
+    p0Now
+  );
+  assert(thirdDevice.merged[0].name === 'تعديل جهاز ثالث', 'نسخة واردة أقدم لا تتغلب على تعديل جهاز ثالث أحدث');
+  AppStorage.saveEntities([], 'unit_test_sync_p0', { trackDeletions: false, preserveStamps: true });
+  const future = mergeRecords(
+    [rec('a', 'مستقبلي مسموم', '2099-01-01T00:00:00.000Z', 99)],
+    [rec('a', 'تعديل حقيقي لاحق', '2026-02-01T11:00:00.000Z', 3)],
+    p0Now
+  );
+  assert(
+    future.merged[0].name === 'تعديل حقيقي لاحق',
+    'الطابع المستقبلي البعيد يُقصّ لوقت الاستلام فلا يفوز للأبد'
+  );
+  assert(clampFutureStamp('2026-02-01T10:03:00.000Z', p0Now) === '2026-02-01T10:03:00.000Z', 'انحراف ساعة صغير (3 دقائق) يبقى كما هو');
+
+  results.push('\n[P0-2] قفل مزامنة واحد وسباق تعديل أثناء الجلب:');
+  const lock = new SyncLock();
+  let lockRuns = 0;
+  const slowSync = () => new Promise<string>((resolve) => setTimeout(() => { lockRuns++; resolve('done'); }, 20));
+  const first = lock.run('pharmacy-a:proj', slowSync, () => 'blocked');
+  const joined = lock.run('pharmacy-a:proj', slowSync, () => 'blocked');
+  const otherContext = await lock.run('pharmacy-b:proj', slowSync, () => 'blocked');
+  assert(otherContext === 'blocked', 'مزامنة صيدلية أخرى أثناء الجارية تُرفض بدل التلوث');
+  assert((await first) === 'done' && (await joined) === 'done' && lockRuns === 1, 'يدوية + دورية لنفس الصيدلية: تشغيل واحد ونتيجة واحدة');
+  // بيع حدث أثناء الجلب: دمج النتيجة مع التخزين الحالي يُبقيه
+  const saleDuringFetch = mergeWithTombstones(
+    'sales',
+    [rec('sale-old', 'قديمة', '2026-01-01T10:00:00.000Z')],
+    [rec('sale-old', 'قديمة', '2026-01-01T10:00:00.000Z')],
+    [],
+    [],
+    p0Now
+  );
+  const afterRace = mergeWithTombstones(
+    'sales',
+    saleDuringFetch.visible,
+    [rec('sale-new', 'بيع أثناء المزامنة', '2026-02-01T10:01:00.000Z')],
+    saleDuringFetch.tombstones,
+    [],
+    p0Now
+  );
+  assert(afterRace.visible.some((r) => r.id === 'sale-new'), 'بيع أثناء المزامنة لا يُمحى عند تطبيق النتيجة');
+
+  results.push('\n[P0-3] رفع مشروط وحذف آمن وصفحات بمؤشر:');
+  const fetchedRows = [rec('a', 'خادم', '2026-01-01T10:00:00.000Z', 2), rec('b', 'مطابق', '2026-01-01T10:00:00.000Z', 1)];
+  const pushPlan = planConditionalPush(fetchedRows, [
+    rec('a', 'مدمج مختلف', '2026-01-02T10:00:00.000Z', 3),
+    rec('b', 'مطابق', '2026-01-01T10:00:00.000Z', 1),
+    rec('c', 'جديد', '2026-01-02T10:00:00.000Z', 1),
+  ]);
+  assert(
+    pushPlan.insert.length === 1 && pushPlan.update.length === 1 && pushPlan.skip === 1 &&
+      pushPlan.update[0].fetched.updatedAt === '2026-01-01T10:00:00.000Z',
+    'الرفع: إدراج جديد، تحديث مشروط بطابع المجلب، تخطي المطابق (لا upsert أعمى)'
+  );
+  assert(
+    shouldDeleteServerRecord(tomb('a', '2026-01-03T10:00:00.000Z'), fetchedRows[0]) &&
+      !shouldDeleteServerRecord(tomb('a', '2026-01-03T10:00:00.000Z'), rec('a', 'عُدّل بعد الجلب', '2026-01-04T10:00:00.000Z', 5)) &&
+      !shouldDeleteServerRecord(tomb('ghost', '2026-01-03T10:00:00.000Z'), undefined),
+    'حذف الخادم فقط لصف غطّاه الشاهد؛ المعدَّل بعد الجلب وغير المجلب لا يُحذفان'
+  );
+  assert(cursorFilter(['id'], { id: 'sale-9' }) === 'id.gt.sale-9', 'مؤشر صفحة ثابت على المعرّف');
+  assert(
+    cursorFilter(['collection', 'record_id'], { collection: 'sales', record_id: 's1' }) ===
+      'collection.gt.sales,and(collection.eq.sales,record_id.gt.s1)',
+    'مؤشر مركّب لشواهد الحذف بترتيب ثابت'
+  );
+  assert(
+    dedupePagedRows([{ id: 'a' }, { id: 'b' }, { id: 'a' }], ['id']).length === 2,
+    'تكرار صف بين صفحتين يُزال'
+  );
+
+  results.push('\n[P0-4] اتساق عبر المجموعات (أرصدة وكمية):');
+  const tx = (id: string, amount: number, direction: 'debit' | 'credit'): any => ({
+    id, entityId: 'e1', entityName: 'حساب', date: '2026-01-01', amount,
+    type: 'payment_in', direction, balanceAfter: 0, referenceNumber: id, note: '', recordedBy: 'اختبار',
+    updatedAt: '2026-01-01T10:00:00.000Z', version: 1,
+  });
+  const localEnt = [{ ...mkEntity({ currentBalance: 150 }), updatedAt: '2026-01-02T10:00:00.000Z', version: 2 }];
+  const remoteEnt = [{ ...mkEntity({ currentBalance: 70 }), updatedAt: '2026-01-02T11:00:00.000Z', version: 2 }];
+  const reconciledEnt = reconcileEntityBalances(
+    localEnt, remoteEnt, remoteEnt,
+    [tx('t1', 50, 'debit')], [tx('t2', 30, 'credit')],
+    [tx('t1', 50, 'debit'), tx('t2', 30, 'credit')]
+  );
+  assert(
+    reconciledEnt[0].currentBalance === 120 && reconciledEnt[0].updatedAt === '2026-01-02T11:00:00.000Z',
+    'رصيد الحساب يُشتق من الحركتين معاً (100+50-30) دون إعادة ختم'
+  );
+  const medBase = withBatches({ id: 'p1', looseUnits: 0 }, [
+    { batchNumber: 'A', expiryDate: '2027-03-01', quantity: 8, purchasePrice: 10 },
+  ]);
+  const mov = (id: string, packsDelta: number): any => ({
+    id, date: '2026-01-02T10:00:00.000Z', medicineId: 'p1', medicineName: 'دواء',
+    type: 'sale', packsDelta, unitsDelta: 0, reference: id, recordedBy: 'اختبار',
+    updatedAt: '2026-01-02T10:00:00.000Z', version: 1,
+  });
+  const localMed = [{ ...medBase, stockQuantity: 6, batches: [{ ...medBase.batches![0], quantity: 6 }], updatedAt: '2026-01-02T10:00:00.000Z', version: 2 }];
+  const remoteMed = [{ ...medBase, stockQuantity: 7, batches: [{ ...medBase.batches![0], quantity: 7 }], updatedAt: '2026-01-02T11:00:00.000Z', version: 2 }];
+  const reconciledMed = reconcileMedicineStock(
+    localMed as any, remoteMed as any, remoteMed as any,
+    [mov('m1', -2)], [mov('m2', -1)], [mov('m1', -2), mov('m2', -1)]
+  );
+  assert(
+    reconciledMed.medicines[0].stockQuantity === 5 &&
+      reconciledMed.medicines[0].batches![0].quantity === 5 &&
+      reconciledMed.inconsistencies === 0,
+    'كمية الدواء تُشتق من حركتي البيع معاً (8-2-1=5) في التشغيلات'
+  );
+  const oversold = reconcileMedicineStock(
+    localMed as any, remoteMed as any, remoteMed as any,
+    [mov('m1', -6)], [mov('m2', -5)], [mov('m1', -6), mov('m2', -5)]
+  );
+  assert(
+    oversold.medicines[0].stockQuantity === 0 && oversold.inconsistencies === 1,
+    'بيع تجاوز المخزون بعد الدمج يُقصّ لصفر ويُبلَّغ كعدم اتساق'
+  );
+
+  results.push('\n[P0-5] إعدادات أمنية ودور خادم وservice_role وتبديل حساب:');
+  const secureSettings = {
+    ...localSettings, isPinRequired: true, sessionTimeoutMinutes: 5, maxDiscountPercent: 3,
+  } as AppSettings;
+  const sanitizedSecure = sanitizeSettingsForSync(secureSettings);
+  assert(
+    !('isPinRequired' in sanitizedSecure) && !('sessionTimeoutMinutes' in sanitizedSecure) &&
+      !('maxDiscountPercent' in sanitizedSecure),
+    'إعدادات أمنية (PIN/مهلة/حد خصم) لا تُزامَن'
+  );
+  const remoteSecure = mergeSettings(secureSettings, {
+    pharmacyName: 'أحدث', isPinRequired: false, sessionTimeoutMinutes: 999, maxDiscountPercent: 100,
+    updatedAt: '2026-01-01T12:00:00.000Z', version: 3,
+  });
+  assert(
+    remoteSecure.pharmacyName === 'أحدث' && remoteSecure.isPinRequired === true &&
+      remoteSecure.sessionTimeoutMinutes === 5 && remoteSecure.maxDiscountPercent === 3,
+    'إعدادات أمنية واردة لا تطفئ حماية هذا الجهاز'
+  );
+  assert(resolveServerRole([], 'user-1') === null, 'لا عضوية خادمية = لا صلاحية (ليس admin)');
+  assert(
+    resolveServerRole([{ user_id: 'user-2', role: 'admin' }], 'user-1') === null &&
+      resolveServerRole([{ user_id: 'user-1', role: 'pharmacist' }], 'user-1') === 'pharmacist',
+    'الدور من صف عضوية المستخدم نفسه فقط'
+  );
+  const fakeJwt = (role: string) =>
+    `eyJhbGciOiJIUzI1NiJ9.${btoa(JSON.stringify({ role })).replace(/=/g, '')}.signature`;
+  assert(supabaseKeyRole(fakeJwt('service_role')) === 'service_role', 'كشف مفتاح service_role من JWT');
+  assert(
+    !validateSupabaseConfig('https://abcdefghijklmnopqrst.supabase.co', fakeJwt('service_role')).ok &&
+      !validateSupabaseConfig('https://abcdefghijklmnopqrst.supabase.co', 'sb_secret_123').ok,
+    'رفض service_role وsb_secret صراحة'
+  );
+  assert(
+    validateSupabaseConfig('https://abcdefghijklmnopqrst.supabase.co', fakeJwt('anon')).ok &&
+      validateSupabaseConfig('https://abcdefghijklmnopqrst.supabase.co', 'sb_publishable_123').ok,
+    'قبول anon وsb_publishable فقط'
+  );
+  assert(
+    !validateSupabaseConfig('http://abcdefghijklmnopqrst.supabase.co', fakeJwt('anon')).ok &&
+      !validateSupabaseConfig('https://evil.example.com', fakeJwt('anon')).ok &&
+      !validateSupabaseConfig('https://abcdefghijklmnopqrst.supabase.co/rest/v1', fakeJwt('anon')).ok,
+    'رفض http ونطاق غريب ومسارات إضافية في رابط Supabase'
+  );
+  assert(
+    buildShareSyncParams('https://abcdefghijklmnopqrst.supabase.co', fakeJwt('service_role')) === null &&
+      buildShareSyncParams('https://abcdefghijklmnopqrst.supabase.co', fakeJwt('anon'))?.sync_key === fakeJwt('anon'),
+    'QR/مشاركة: anon المقصود فقط، service_role لا يُضمَّن أصلاً'
+  );
+  assert(
+    !evaluateSyncBinding(
+      { boundProjectRef: 'aaaaaaaaaaaaaaaaaaaa', boundOwnerId: 'owner-1' },
+      'bbbbbbbbbbbbbbbbbbbb',
+      'owner-1'
+    ).ok &&
+      !evaluateSyncBinding(
+        { boundProjectRef: 'aaaaaaaaaaaaaaaaaaaa', boundOwnerId: 'owner-1' },
+        'aaaaaaaaaaaaaaaaaaaa',
+        'owner-2'
+      ).ok &&
+      evaluateSyncBinding(
+        { boundProjectRef: 'aaaaaaaaaaaaaaaaaaaa', boundOwnerId: 'owner-1' },
+        'aaaaaaaaaaaaaaaaaaaa',
+        'owner-1'
+      ).ok,
+    'تبديل مشروع/حساب عن الربط يوقف المزامنة بدل دمج صيدليتين'
+  );
+  assert(
+    needsSwitchConfirmation(
+      { url: 'https://aaaaaaaaaaaaaaaaaaaa.supabase.co', anonKey: fakeJwt('anon') },
+      { url: 'https://bbbbbbbbbbbbbbbbbbbb.supabase.co', anonKey: fakeJwt('anon') }
+    ) &&
+      !needsSwitchConfirmation(
+        { url: 'https://aaaaaaaaaaaaaaaaaaaa.supabase.co', anonKey: fakeJwt('anon') },
+        { url: 'https://aaaaaaaaaaaaaaaaaaaa.supabase.co', anonKey: fakeJwt('anon') }
+      ),
+    'تبديل المشروع يحتاج تأكيداً، وإعادة نفس الإعداد لا تحتاج'
+  );
+  assert(
+    SUPABASE_SQL_SCHEMA.includes('FROM pg_policies') &&
+      SUPABASE_SQL_SCHEMA.includes('farmpro_guard_sync_stamp') &&
+      SUPABASE_SQL_SCHEMA.includes('farmpro_strip_settings_secrets') &&
+      SUPABASE_SQL_SCHEMA.includes('FROM PUBLIC'),
+    'SQL v3: إسقاط كل سياسات الجداول، قصّ طابع مستقبلي، تجريد أسرار الإعدادات، سحب PUBLIC'
+  );
 
   results.push(`\n=== النتائج: تم بنجاح: ${passed} | فشل: ${failed} ===`);
   return { passed, failed, results };

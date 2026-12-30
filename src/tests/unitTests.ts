@@ -45,6 +45,17 @@ import {
   inventoryValue,
 } from '../services/inventoryService';
 import { planSale } from '../services/posService';
+import {
+  applyDraftOverrides,
+  buildPurchaseDraft,
+  computeAlerts,
+  draftTotal,
+  purchaseDraftToCsv,
+  purchaseDraftToWhatsAppText,
+  salesRateByMedicine,
+  summarizeAlerts,
+} from '../services/alertsService';
+import type { StockMovement } from '../types';
 
 export async function runAllTests(): Promise<{ passed: number; failed: number; results: string[] }> {
   let passed = 0;
@@ -420,6 +431,88 @@ export async function runAllTests(): Promise<{ passed: number; failed: number; r
   assert(!twoLines.ok, 'سطران لنفس الصنف يتجاوزان معاً المخزون (8) فيُرفضان');
   const minPrice = planSale({ items: [baseItem(1, 20)], medicines: [{ ...two, minSellPrice: 25 }], discountInput: 0, taxRate: 0, paid: 20, role: 'admin', today: TODAY });
   assert(!minPrice.ok && minPrice.errors.some(e => e.includes('الحد الأدنى')), 'احترام الحد الأدنى لسعر الصنف');
+
+  results.push('\n[I8] التنبيهات الذكية ومسودة طلب الشراء:');
+  const recent = { receivedAt: '2026-10-20' };
+  const alertMeds = [
+    withBatches({ id: 'a-expired', tradeName: 'منتهي', minQuantity: 0 }, [
+      { batchNumber: 'OLD', expiryDate: '2026-10-01', quantity: 2, purchasePrice: 10, ...recent },
+    ]),
+    withBatches({ id: 'a-exp30', tradeName: 'قريب30', minQuantity: 0 }, [
+      { batchNumber: 'E30', expiryDate: '2026-11-10', quantity: 4, purchasePrice: 5, ...recent },
+    ]),
+    withBatches({ id: 'a-exp90', tradeName: 'قريب90', minQuantity: 0 }, [
+      { batchNumber: 'E90', expiryDate: '2027-01-05', quantity: 6, purchasePrice: 5, ...recent },
+    ]),
+    withBatches({ id: 'a-out', tradeName: 'نافد', minQuantity: 5, purchasePrice: 3 }, [
+      { batchNumber: 'O1', expiryDate: '2028-01-01', quantity: 0, purchasePrice: 3, ...recent },
+    ]),
+    withBatches({ id: 'a-fast', tradeName: 'سريع', minQuantity: 2, purchasePrice: 4 }, [
+      { batchNumber: 'F1', expiryDate: '2028-01-01', quantity: 7, purchasePrice: 4, ...recent },
+    ]),
+    withBatches({ id: 'a-min', tradeName: 'حدأدنى', minQuantity: 5, purchasePrice: 2 }, [
+      { batchNumber: 'M1', expiryDate: '2028-01-01', quantity: 3, purchasePrice: 2, ...recent },
+    ]),
+    // راكد: استُلمت 2026-01-01 (الافتراضي في withBatches) بلا أي حركة أو بيع
+    withBatches({ id: 'a-stale', tradeName: 'راكد', minQuantity: 0 }, [
+      { batchNumber: 'S1', expiryDate: '2028-06-01', quantity: 10, purchasePrice: 6 },
+    ]),
+    withBatches({ id: 'a-ok', tradeName: 'سليم', minQuantity: 2 }, [
+      { batchNumber: 'K1', expiryDate: '2028-01-01', quantity: 50, purchasePrice: 5, ...recent },
+    ]),
+  ];
+  const alertSales: SaleInvoice[] = [
+    { id: 'as1', invoiceNumber: 'INV-A', date: '2026-10-15 10:00', items: [{ medicineId: 'a-fast', medicineName: 'سريع', quantity: 30, unitPrice: 8, subtotal: 240 }] } as any,
+    // فاتورة مستقبلية التاريخ لا تدخل معدل المبيعات
+    { id: 'as2', invoiceNumber: 'INV-B', date: '2027-01-01', items: [{ medicineId: 'a-fast', medicineName: 'سريع', quantity: 300, unitPrice: 8, subtotal: 2400 }] } as any,
+  ];
+  const alerts = computeAlerts(alertMeds, alertSales, [], { today: TODAY });
+  const byKindId = (kind: string, id: string) => alerts.find(a => a.kind === kind && a.medicineId === id);
+  assert(!!byKindId('expired', 'a-expired') && byKindId('expired', 'a-expired')!.severity === 'critical', 'تشغيلة منتهية فيها كمية = تنبيه حرج');
+  assert(byKindId('expiry', 'a-exp30')?.expiryWindow === 30 && byKindId('expiry', 'a-exp30')!.severity === 'high', 'انتهاء خلال ~20 يوماً = نافذة 30 وخطورة عالية');
+  assert(byKindId('expiry', 'a-exp90')?.expiryWindow === 90 && byKindId('expiry', 'a-exp90')!.severity === 'low', 'انتهاء خلال ~75 يوماً = نافذة 90 وخطورة منخفضة');
+  assert(!!byKindId('out_of_stock', 'a-out') && byKindId('out_of_stock', 'a-out')!.severity === 'critical', 'صنف نافد له حد أدنى = تنبيه حرج');
+  const fastAlert = byKindId('low_cover', 'a-fast');
+  assert(!!fastAlert && fastAlert.dailyRate === 1 && fastAlert.coverDays === 7 && fastAlert.severity === 'high', 'قرب النفاد: مخزون 7 بمعدل 1/يوم = تغطية 7 أيام (المستقبلية مستبعدة)');
+  assert(!!byKindId('below_min', 'a-min') && !byKindId('low_cover', 'a-min'), 'تحت الحد الأدنى بلا مبيعات = تنبيه حد أدنى فقط');
+  const staleAlert = byKindId('stagnant', 'a-stale');
+  assert(!!staleAlert && (staleAlert.idleDays ?? 0) >= 90 && staleAlert.valueAtCost === 60, 'راكد بلا حركة منذ الاستلام مع قيمة التكلفة المجمّدة');
+  assert(!alerts.some(a => a.medicineId === 'a-ok'), 'صنف سليم بلا أي تنبيه');
+  assert(alerts[0].severity === 'critical', 'الترتيب: الحرج أولاً');
+  const summary = summarizeAlerts(alerts);
+  assert(summary.expiryWindows.within30 === 1 && summary.expiryWindows.within90 === 2, 'ملخص نوافذ الانتهاء تراكمي (30 داخل 90)');
+  assert(summary.expiryValueAtRisk === 20 + 20 + 30, 'قيمة المنتهي+قرب الانتهاء بالتكلفة');
+  // حركة حديثة تُلغي الركود
+  const moveRecent: StockMovement[] = [
+    { id: 'mv1', date: '2026-10-21T09:00:00', medicineId: 'a-stale', medicineName: 'راكد', type: 'stocktake', packsDelta: 0, recordedBy: 'اختبار' },
+  ];
+  assert(!computeAlerts(alertMeds, alertSales, moveRecent, { today: TODAY }).some(a => a.kind === 'stagnant'), 'حركة مخزون حديثة تُلغي تنبيه الركود');
+  // معدل البيع بالوحدة الصغرى يُحوَّل لعبوات
+  const subRate = salesRateByMedicine(
+    [withBatches({ id: 'sub1', unitsPerPack: 3 }, [{ batchNumber: '1', expiryDate: '2028-01-01', quantity: 9, purchasePrice: 9 }])],
+    [{ id: 'ss', invoiceNumber: 'INV-S', date: '2026-10-20', items: [{ medicineId: 'sub1', medicineName: 'x', quantity: 30, unitPrice: 2, subtotal: 60, saleUnit: 'sub' }] } as any],
+    { periodDays: 30, today: TODAY }
+  );
+  assert(subRate.get('sub1')?.soldInPeriod === 10, 'بيع 30 وحدة صغرى (3/عبوة) = 10 عبوات في المعدل');
+
+  const draft = buildPurchaseDraft(alertMeds, alertSales, { today: TODAY, periodDays: 30, coverDays: 30 });
+  const lineOf = (id: string) => draft.lines.find(l => l.medicineId === id);
+  assert(lineOf('a-fast')?.suggestedQty === 23 && lineOf('a-fast')!.reason === 'low_cover', 'مسودة: سريع يحتاج 30 يوماً×1 - مخزون 7 = 23');
+  assert(lineOf('a-out')?.suggestedQty === 5 && lineOf('a-out')!.urgency === 'critical', 'مسودة: النافد يُطلب حتى حده الأدنى على الأقل');
+  assert(lineOf('a-min')?.suggestedQty === 2, 'مسودة: تحت الحد الأدنى يُستكمل للحد (5-3=2)');
+  assert(!lineOf('a-stale') && !lineOf('a-exp30') && !lineOf('a-ok'), 'مسودة: الراكد وقرب الانتهاء والسليم لا يُطلبون');
+  const edited = applyDraftOverrides(draft.lines, { 'a-fast': 10, 'a-min': 0 });
+  assert(edited.find(l => l.medicineId === 'a-fast')!.estimatedCost === 40, 'تعديل الكمية يحدّث التكلفة التقديرية');
+  assert(draftTotal(edited) === 40 + 15, 'مجموع المسودة بعد التعديل والاستبعاد بصفر');
+  const csv = purchaseDraftToCsv(edited, 'شيكل');
+  assert(csv.startsWith('\uFEFF') && csv.includes('سريع') && !csv.includes('حدأدنى'), 'CSV بـ BOM ويستبعد كمية صفر');
+  const wa = purchaseDraftToWhatsAppText(edited, { pharmacyName: 'صيدلية اختبار', date: '2026-10-22' });
+  assert(wa.includes('سريع: 10') && wa.includes('نافد: 5') && !wa.includes('حدأدنى'), 'نص واتساب بالكميات المعدّلة مجمّعاً حسب الشركة');
+  const csvEsc = purchaseDraftToCsv(
+    [{ ...draft.lines[0], medicineName: 'دواء "خاص", بتركيز', suggestedQty: 1 }],
+    ''
+  );
+  assert(csvEsc.includes('"دواء ""خاص"", بتركيز"'), 'CSV يهرّب الفواصل وعلامات الاقتباس في الأسماء');
 
   results.push(`\n=== النتائج: تم بنجاح: ${passed} | فشل: ${failed} ===`);
   return { passed, failed, results };

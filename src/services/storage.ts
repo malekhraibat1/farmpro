@@ -29,6 +29,7 @@ import {
   saveCareData,
   validateCareData,
 } from './pharmacyCareService';
+import { stripSettingsSecrets, hasSettingsSecrets } from './coreService';
 
 // Re-export seed data for components that import them
 export {
@@ -611,7 +612,8 @@ export class AppStorage {
   }
 
   // Backup & Restore
-  static exportFullBackup(instanceId?: string): string {
+  /** تصدير عادي بلا أسرار/تجزئات؛ الأسرار فقط داخل النسخة المشفرة بكلمة مرور */
+  static exportFullBackup(instanceId?: string, includeSecrets = false): string {
     const active = instanceId || this.getActiveInstanceId();
     const backup = {
       instanceId: active,
@@ -624,7 +626,7 @@ export class AppStorage {
       movements: this.getMovements(active),
       shifts: this.getShifts(active),
       audit: this.getAudit(active),
-      settings: this.getSettings(active),
+      settings: includeSecrets ? this.getSettings(active) : stripSettingsSecrets(this.getSettings(active)),
       // بيانات خدمات الصيدلية/المرضى تدخل النسخة (المشفّرة) العامة.
       // إن كانت تالفة محلياً يُضمَّن أصلها الخام للاسترداد بدل بيانات فارغة تمسحها عند الاستعادة.
       ...(loadCareDataResult(active).status === 'corrupt'
@@ -637,7 +639,7 @@ export class AppStorage {
   }
 
   static async exportEncryptedBackup(password?: string, instanceId?: string): Promise<string> {
-    const raw = this.exportFullBackup(instanceId);
+    const raw = this.exportFullBackup(instanceId, true);
     return await CryptoService.exportEncryptedBackup(raw, password);
   }
 
@@ -680,7 +682,14 @@ export class AppStorage {
       if (movements) this.saveMovements(movements, target);
       if (shifts) this.saveShifts(shifts, target);
       if (audit) this.saveAudit(audit, target);
-      if (data.settings && typeof data.settings === 'object') this.saveSettings(data.settings, target);
+      if (data.settings && typeof data.settings === 'object') {
+        // نسخة عادية بلا أسرار: نحتفظ بأسرار الجهاز الحالي حتى لا يُقفل على صاحبه
+        const incoming = data.settings as AppSettings;
+        const merged = hasSettingsSecrets(incoming)
+          ? incoming
+          : { ...incoming, ...Object.fromEntries(Object.entries(this.getSettings(target)).filter(([k]) => /pin|password|salt/i.test(k))) };
+        this.saveSettings(merged as AppSettings, target);
+      }
       return true;
     } catch (e) {
       console.error('Backup restore error:', e);

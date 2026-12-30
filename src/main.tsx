@@ -26,7 +26,7 @@ async function bootstrap() {
   // تسجيل خدمة العمل دون إنترنت (في النسخة المنشورة فقط)
   if ('serviceWorker' in navigator && import.meta.env.PROD) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(err => console.warn('SW registration failed:', err));
+      navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(err => console.warn('SW registration failed:', err));
     });
   }
 }

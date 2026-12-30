@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { PackagePlus, Plus, Trash2, ChevronDown, ChevronUp, AlertTriangle, X } from 'lucide-react';
 import { AppSettings, Entity, Medicine, PurchaseInvoice, PurchaseLine, UserRole } from '../types';
 import { matchesQuery } from '../services/inventoryService';
-import { round2, uid } from '../services/saleService';
+import { isValidDateString, localDateString, round2, uid } from '../services/saleService';
 
 interface PurchasesViewProps {
   medicines: Medicine[];
@@ -10,7 +10,7 @@ interface PurchasesViewProps {
   purchases: PurchaseInvoice[];
   settings: AppSettings;
   currentRole: UserRole;
-  onAddPurchase: (inv: PurchaseInvoice) => void;
+  onAddPurchase: (inv: PurchaseInvoice) => boolean;
 }
 
 interface DraftLine {
@@ -39,7 +39,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({ medicines, entitie
   const [expanded, setExpanded] = useState<string | null>(null);
   const [supplierId, setSupplierId] = useState('');
   const [supplierInvoice, setSupplierInvoice] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(localDateString());
   const [dueDate, setDueDate] = useState('');
   const [lines, setLines] = useState<DraftLine[]>([emptyLine()]);
   const [discountPercent, setDiscountPercent] = useState('0');
@@ -50,7 +50,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({ medicines, entitie
   const [pickerQuery, setPickerQuery] = useState('');
 
   const suppliers = entities.filter(e => e.type !== 'customer');
-  const today = new Date().toISOString().split('T')[0];
+  const today = localDateString();
 
   const parsed = lines.map(l => {
     const qty = parseInt(l.quantity) || 0;
@@ -94,7 +94,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({ medicines, entitie
       if (x.qty <= 0 && x.bonus <= 0) return errs.push(`${label}: الكمية يجب أن تكون أكبر من صفر.`);
       if (x.qty < 0 || x.bonus < 0) return errs.push(`${label}: كمية سالبة.`);
       if (x.cost < 0 || (x.qty > 0 && x.cost === 0)) errs.push(`${label}: أدخل سعر شراء العبوة.`);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(x.l.expiryDate)) return errs.push(`${label}: أدخل تاريخ الانتهاء.`);
+      if (!isValidDateString(x.l.expiryDate)) return errs.push(`${label}: تاريخ انتهاء غير حقيقي، صحّح اليوم والشهر.`);
       if (x.l.expiryDate < today) errs.push(`${label}: تاريخ الانتهاء في الماضي (${x.l.expiryDate}).`);
       outLines.push({
         medicineId: med.id,
@@ -107,6 +107,11 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({ medicines, entitie
         lineTotal: x.total,
       });
     });
+    if (!Number.isFinite(parseFloat(discountPercent)) || parseFloat(discountPercent) < 0 || parseFloat(discountPercent) > 100) errs.push('خصم الفاتورة % يجب أن يكون بين 0 و100.');
+    if (!Number.isFinite(parseFloat(paid)) || parseFloat(paid) < 0) errs.push('المبلغ المدفوع غير صالح.');
+    if (!isValidDateString(date)) errs.push('تاريخ الفاتورة غير حقيقي.');
+    if (dueDate && !isValidDateString(dueDate)) errs.push('تاريخ الاستحقاق غير حقيقي.');
+    if (supplierInvoice.trim() && purchases.some(p => p.supplierId === supplierId && (p.supplierInvoiceNumber || '').trim() === supplierInvoice.trim())) errs.push(`فاتورة المورد ${supplierInvoice.trim()} مسجلة أصلاً لهذه الشركة: منعاً للتكرار.`);
     if (paidNum > total + 0.0001) errs.push('المبلغ المدفوع أكبر من إجمالي الفاتورة.');
     if (errs.length) {
       setErrors(errs);
@@ -130,7 +135,10 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({ medicines, entitie
       recordedBy: settings.ownerName || 'المدير',
       notes: notes.trim() || undefined,
     };
-    onAddPurchase(inv);
+    if (!onAddPurchase(inv)) {
+      setErrors(['لم تُسجَّل فاتورة الشراء (انظر التنبيه): صحّح السبب وأعد المحاولة، لم يُدخل شيء للمخزون أو الحساب.']);
+      return;
+    }
     reset();
     setShowForm(false);
   };

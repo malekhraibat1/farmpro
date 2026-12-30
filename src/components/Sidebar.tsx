@@ -140,9 +140,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'super_admin' as NavTab,
-      label: 'السوبر أدمن',
+      label: 'إدارة النظام',
       icon: Key,
-      badge: currentRole === 'super_admin' ? 'نشط' : 'م. مالك',
+      badge: currentRole === 'super_admin' ? 'نشط' : 'المالك',
       badgeColor: 'bg-amber-100 text-amber-900 font-bold',
       isSuper: true,
     },
@@ -213,7 +213,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        <div className="text-[11px] font-bold text-slate-400 px-3 py-1 uppercase tracking-wider">
+        <div className="text-xs font-bold text-slate-600 dark:text-slate-300 px-3 py-1">
           الوحدات البرمجية المتاحة
         </div>
         {visibleNavItems.map(item => {
@@ -269,7 +269,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Quick Tools: Themes & Device Sync & Pharmacy Isolation */}
         <div className="pt-2 pb-1 space-y-1">
-          <div className="text-xs font-black text-slate-600 dark:text-slate-300 px-3 py-1 uppercase tracking-wider">
+          <div className="text-xs font-bold text-slate-600 dark:text-slate-300 px-3 py-1">
             المظهر والأجهزة والمقرات
           </div>
           <div className="grid grid-cols-2 gap-1.5 px-1">
@@ -299,7 +299,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onClick={onOpenInstanceManager}
                 className="w-full flex items-center justify-center gap-2 p-2 rounded-xl bg-teal-50 hover:bg-teal-100 dark:bg-teal-950/50 dark:hover:bg-teal-900/60 text-teal-950 dark:text-teal-200 text-xs font-black border-2 border-teal-200/90 dark:border-teal-800/80 shadow-xs transition-all"
               >
-                <span>🏢 تخصيص وعزل النسخ</span>
+                <span>🏢 إعدادات نسخ الصيدليات</span>
               </button>
             </div>
           )}
@@ -338,7 +338,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
-        <div className="text-[11px] text-slate-300 flex items-center justify-between pt-1 border-t border-slate-700/60">
+        <div className="text-xs text-slate-200 flex items-center justify-between pt-1 border-t border-slate-700/60">
           <span className="font-mono dir-ltr font-bold text-cyan-200">{settings.designerPhone}</span>
           <div className="flex items-center gap-1.5">
             <a
@@ -362,7 +362,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           onClick={onOpenAbout}
-          className="w-full py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-bold text-cyan-100 transition-all text-center"
+          className="w-full py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-cyan-100 transition-all text-center"
         >
           تفاصيل النظام والشهادة
         </button>

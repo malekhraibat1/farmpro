@@ -7,6 +7,10 @@
  * ========================================================
  */
 import { z } from 'zod';
+import { isValidDateString } from './saleService';
+
+const finiteNonNegative = (msg: string) => z.number().finite(msg).min(0, msg);
+const expiryDateSchema = z.string().refine(isValidDateString, 'تاريخ انتهاء غير حقيقي (تحقق من اليوم والشهر)');
 
 /**
  * 1. مخطط التحقق من الأدوية (Medicines)
@@ -19,21 +23,21 @@ export const MedicineSchema = z.object({
   genericName: z.string().default('').transform(s => s.trim()),
   category: z.string().default('أدوية عامة').transform(s => s.trim()),
   unit: z.string().default('علبة').transform(s => s.trim()),
-  stockQuantity: z.number().int('الكمية يجب أن تكون عدداً صحيحاً').min(0, 'كمية المخزون لا يمكن أن تكون سالبة'),
-  minQuantity: z.number().int().min(0, 'الحد الأدنى لا يمكن أن يكون سالباً').default(5),
-  purchasePrice: z.number().min(0, 'سعر التكلفة لا يمكن أن يكون سالباً'),
-  sellPrice: z.number().min(0, 'سعر البيع لا يمكن أن يكون سالباً'),
+  stockQuantity: z.number().finite().int('الكمية يجب أن تكون عدداً صحيحاً').min(0, 'كمية المخزون لا يمكن أن تكون سالبة'),
+  minQuantity: z.number().finite().int().min(0, 'الحد الأدنى لا يمكن أن يكون سالباً').default(5),
+  purchasePrice: finiteNonNegative('سعر التكلفة غير صالح أو سالب'),
+  sellPrice: finiteNonNegative('سعر البيع غير صالح أو سالب'),
   batchNumber: z.string().default('').transform(s => s.trim()),
-  expiryDate: z.string().min(1, 'تاريخ انتهاء الصلاحية مطلوب').regex(/^\d{4}-\d{2}-\d{2}$/, 'صيغة التاريخ غير صالحة (YYYY-MM-DD)'),
+  expiryDate: expiryDateSchema,
   manufacturer: z.string().default('').transform(s => s.trim()),
   dosageForm: z.string().optional().transform(s => (s || '').trim()),
   strength: z.string().optional().transform(s => (s || '').trim()),
   requiresPrescription: z.boolean().optional(),
   isControlled: z.boolean().optional(),
-  unitsPerPack: z.number().int('عدد الوحدات في العبوة يجب أن يكون عدداً صحيحاً').min(1, 'عدد الوحدات في العبوة 1 على الأقل').max(1000).optional(),
+  unitsPerPack: z.number().finite().int('عدد الوحدات في العبوة يجب أن يكون عدداً صحيحاً').min(1, 'عدد الوحدات في العبوة 1 على الأقل').max(1000).optional(),
   subUnitName: z.string().optional().transform(s => (s || '').trim()),
-  subUnitPrice: z.number().min(0).optional(),
-  minSellPrice: z.number().min(0).optional(),
+  subUnitPrice: finiteNonNegative('سعر الوحدة الصغرى غير صالح').optional(),
+  minSellPrice: finiteNonNegative('الحد الأدنى للسعر غير صالح').optional(),
   batches: z.array(z.any()).optional(),
 }).refine(data => data.sellPrice >= 0, {
   message: 'سعر البيع يجب أن يكون موجباً',
@@ -52,8 +56,8 @@ export const EntitySchema = z.object({
   phone: z.string().default('').transform(s => s.trim()),
   address: z.string().default('').transform(s => s.trim()),
   email: z.string().email('البريد الإلكتروني غير صالح').optional().or(z.literal('')),
-  currentBalance: z.number().default(0),
-  creditLimit: z.number().min(0, 'سقف الرصيد لا يمكن أن يكون سالباً').default(5000),
+  currentBalance: z.number().finite('الرصيد غير صالح').default(0),
+  creditLimit: finiteNonNegative('سقف الرصيد غير صالح أو سالب').default(5000),
   notes: z.string().default('').transform(s => s.trim()),
   createdAt: z.string().optional(),
 });
@@ -65,7 +69,7 @@ export const ExpenseSchema = z.object({
   id: z.string().optional(),
   title: z.string().min(2, 'عنوان المصروف مطلوب').trim(),
   category: z.enum(['rent', 'electricity', 'salaries', 'supplies', 'cleaning', 'maintenance', 'other']),
-  amount: z.number().positive('مبلغ المصروف يجب أن يكون أكبر من صفر'),
+  amount: z.number().finite().positive('مبلغ المصروف يجب أن يكون أكبر من صفر'),
   date: z.string().min(1, 'التاريخ مطلوب'),
   notes: z.string().default('').transform(s => s.trim()),
   recordedBy: z.string().default('المسؤول').transform(s => s.trim()),
@@ -79,10 +83,10 @@ export const TransactionSchema = z.object({
   entityId: z.string().min(1, 'الحساب المالي مطلوب'),
   entityName: z.string().min(1, 'اسم الحساب مطلوب'),
   date: z.string().min(1, 'التاريخ مطلوب'),
-  amount: z.number().positive('مبلغ الحركة يجب أن يكون أكبر من صفر'),
+  amount: z.number().finite().positive('مبلغ الحركة يجب أن يكون أكبر من صفر'),
   type: z.enum(['invoice', 'purchase', 'payment_in', 'payment_out', 'return']),
   direction: z.enum(['debit', 'credit']),
-  balanceAfter: z.number(),
+  balanceAfter: z.number().finite(),
   referenceNumber: z.string().default('').transform(s => s.trim()),
   note: z.string().default('').transform(s => s.trim()),
   recordedBy: z.string().default('المسؤول').transform(s => s.trim()),
@@ -94,9 +98,9 @@ export const TransactionSchema = z.object({
 export const SaleItemSchema = z.object({
   medicineId: z.string().min(1),
   medicineName: z.string().min(1),
-  quantity: z.number().int().positive('الكمية يجب أن تكون 1 على الأقل'),
-  unitPrice: z.number().min(0, 'سعر الوحدة غير صالح'),
-  subtotal: z.number().min(0),
+  quantity: z.number().finite().int().positive('الكمية يجب أن تكون 1 على الأقل'),
+  unitPrice: finiteNonNegative('سعر الوحدة غير صالح'),
+  subtotal: finiteNonNegative('المجموع غير صالح'),
 });
 
 export const SaleInvoiceSchema = z.object({
@@ -106,12 +110,12 @@ export const SaleInvoiceSchema = z.object({
   entityId: z.string().optional(),
   entityName: z.string().default('زبون نقدي'),
   items: z.array(SaleItemSchema).min(1, 'يجب إضافة صنف واحد على الأقل في الفاتورة'),
-  totalAmount: z.number().min(0),
-  discount: z.number().min(0, 'الخصم لا يمكن أن يكون سالباً').default(0),
-  tax: z.number().min(0).default(0),
-  finalAmount: z.number().min(0),
-  paidAmount: z.number().min(0, 'المبلغ المدفوع لا يمكن أن يكون سالباً'),
-  remainingAmount: z.number().min(0),
+  totalAmount: finiteNonNegative('الإجمالي غير صالح'),
+  discount: finiteNonNegative('الخصم غير صالح أو سالب').default(0),
+  tax: finiteNonNegative('الضريبة غير صالحة').default(0),
+  finalAmount: finiteNonNegative('المبلغ النهائي غير صالح'),
+  paidAmount: finiteNonNegative('المبلغ المدفوع غير صالح أو سالب'),
+  remainingAmount: finiteNonNegative('المتبقي غير صالح'),
   paymentMethod: z.enum(['cash', 'credit', 'card']),
   paymentStatus: z.enum(['paid', 'partial', 'unpaid']),
   cashierName: z.string().default('الكاشير'),
